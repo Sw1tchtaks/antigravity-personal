@@ -1236,8 +1236,74 @@ fn serve(mut client: TcpStream, _if_index: u32) {
 /// (`routes::stumble`), so the client's retry goes straight to one that opens.
 const GATE_OPEN_BUDGET: Duration = Duration::from_secs(12);
 
+/// How long a gate connection waits for *any* route to become usable before
+/// the table is walked at all.
+///
+/// With no route in the running - the tunnel the `Vpn` route needs is down or
+/// its exit is not measured yet, the network is changing - the table used to be
+/// empty and the client got `502` within milliseconds. That is the worst moment
+/// to answer: a client starting up (or one that a language pack just relaunched)
+/// makes its account-setup call right then, and Antigravity turns a failed setup
+/// into the "problem setting up your account" screen whose only button is to
+/// sign in again - although its token is fine (field report 2026-12-03: VPN
+/// down 20:28-20:33, Antigravity relaunched at 20:32, `Auth succeeded` and then
+/// `loadCodeAssist: Bad Gateway`). Waiting turns the gap into a slow request.
+///
+/// 25 s: past the seconds a tunnel takes to come back and have its exit
+/// measured (7 s in that report), and with `GATE_OPEN_BUDGET` still inside the
+/// minute Go allows a proxy's `CONNECT` answer.
+const ROUTE_WAIT_BUDGET: Duration = Duration::from_secs(25);
+const ROUTE_WAIT_POLL: Duration = Duration::from_millis(500);
+
+/// Polls `ready` every `poll` until it is true or `budget` runs out. Returns how
+/// long it waited when it became true, `None` when it never did.
+fn wait_until(budget: Duration, poll: Duration, ready: impl Fn() -> bool) -> Option<Duration> {
+    let started = Instant::now();
+    loop {
+        if ready() {
+            return Some(started.elapsed());
+        }
+        if started.elapsed() >= budget {
+            return None;
+        }
+        thread::sleep(poll.min(budget.saturating_sub(started.elapsed())));
+    }
+}
+
+/// Whether at least one route could carry a gate connection to `host` now.
+pub fn route_ready(host: &str) -> bool {
+    !routes::order(|k| route_usable(k, host)).is_empty()
+}
+
+/// Holds a gate connection while no route is usable (`ROUTE_WAIT_BUDGET`).
+/// Silent in the common case - a route is there at once.
+fn wait_for_a_route(host: &str) {
+    let any = || route_ready(host);
+    if any() {
+        return;
+    }
+    crate::dns_forwarder::log_proxy(&format!(
+        "{}: ни одного маршрута — соединение ждёт до {} с, а не получает 502 сразу",
+        host,
+        ROUTE_WAIT_BUDGET.as_secs()
+    ));
+    match wait_until(ROUTE_WAIT_BUDGET, ROUTE_WAIT_POLL, any) {
+        Some(waited) => crate::dns_forwarder::log_proxy(&format!(
+            "{}: маршрут появился через {:.1} с",
+            host,
+            waited.as_secs_f32()
+        )),
+        None => crate::dns_forwarder::log_proxy(&format!(
+            "{}: маршрут не появился за {} с",
+            host,
+            ROUTE_WAIT_BUDGET.as_secs()
+        )),
+    }
+}
+
 /// Walks the route table for one gate connection.
 fn serve_gate(client: TcpStream, host: &str, port: u16) {
+    wait_for_a_route(host);
     let started = Instant::now();
     let mut client = client;
     let mut tried_direct = false;
@@ -1720,5 +1786,33 @@ mod tests {
             assert_eq!(b.cause, "held");
         }
         assert!(b.addr.ends_with(&format!(":{held}")));
+    }
+
+    // ---- waiting for a route instead of an instant 502.
+
+    #[test]
+    fn route_wait_returns_at_once_when_a_route_is_there() {
+        let waited = wait_until(Duration::from_secs(5), Duration::from_millis(50), || true);
+        assert!(waited.is_some_and(|w| w < Duration::from_millis(50)), "{waited:?}");
+    }
+
+    /// The tunnel comes back mid-wait: the connection goes on as soon as it
+    /// does, not at the end of the budget.
+    #[test]
+    fn route_wait_ends_when_a_route_appears() {
+        let started = Instant::now();
+        let waited = wait_until(Duration::from_secs(5), Duration::from_millis(20), || {
+            started.elapsed() >= Duration::from_millis(200)
+        });
+        let w = waited.expect("the route appeared inside the budget");
+        assert!(w >= Duration::from_millis(200) && w < Duration::from_millis(1000), "{w:?}");
+    }
+
+    #[test]
+    fn route_wait_gives_up_at_its_budget() {
+        let started = Instant::now();
+        assert!(wait_until(Duration::from_millis(150), Duration::from_millis(40), || false).is_none());
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(150) && took < Duration::from_millis(600), "{took:?}");
     }
 }

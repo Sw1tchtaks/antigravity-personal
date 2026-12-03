@@ -738,6 +738,8 @@ fn watch_client_logs() {
         if !hits.is_empty() {
             answer_log(&hits);
         }
+        #[cfg(target_os = "macos")]
+        crate::setup_recovery::tick();
     }
 }
 

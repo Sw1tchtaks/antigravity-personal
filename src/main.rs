@@ -53,6 +53,7 @@ mod proxy;
 mod resolvers;
 mod routes;
 mod settings;
+mod setup_recovery;
 mod stale_env;
 mod tui;
 mod update;

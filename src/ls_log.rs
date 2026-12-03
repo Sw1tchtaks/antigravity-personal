@@ -350,7 +350,7 @@ fn is_stream_drop(line: &[u8]) -> bool {
 }
 
 /// Whether a line is a model answer that started streaming.
-fn is_answer(line: &[u8]) -> bool {
+pub(crate) fn is_answer(line: &[u8]) -> bool {
     contains_ci(line, ANSWER_CALL.as_bytes()) && contains_ci(line, ANSWER_ID.as_bytes())
 }
 
