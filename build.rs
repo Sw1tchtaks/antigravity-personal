@@ -32,8 +32,7 @@ fn main() {
         res.set(
             "Comments",
             "Antigravity Personal (c) 2026 Sw1tchtaks. \
-             Repo: github.com/Sw1tchtaks/antigravity-personal. \
-             Non-Commercial & Restricted Use License.",
+             Repo: github.com/Sw1tchtaks/antigravity-personal.",
         );
         res.set("FileVersion", &version);
         res.set("ProductVersion", &version);
