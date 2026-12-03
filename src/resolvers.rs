@@ -2054,46 +2054,130 @@ pub fn dns_proxy_candidates(name: &str, if_index: u32) -> Vec<Ipv4Addr> {
 ///
 /// Cached for a minute: it is asked once per gate connection on that route, and
 /// Google's edge for a name does not move on that scale.
+///
+/// The reference resolvers are asked **at once**, and the first useful answer
+/// wins. Asked one after the other with two seconds each, a UDP query through a
+/// tunnel was the weak link: measured through Shadowrocket on a phone hotspot,
+/// 8.8.8.8 answered in 0.8 s at the median but past 2 s one time in five, 1.1.1.1
+/// past 2 s one time in three - while only one query in 80 was actually lost
+/// within 5 s. The lookup was failing on the clock, not on the network, and a
+/// failed lookup is a `502` for that connection (the `Vpn` route has nothing to
+/// dial).
+///
+/// When asking again fails, the last genuine answer stands in for up to
+/// `GENUINE_STALE_FOR`: an edge address from an hour ago is still Google, and
+/// still far better than no address at all.
 pub fn genuine_a(name: &str) -> Vec<Ipv4Addr> {
-    const TTL: Duration = Duration::from_secs(60);
-    const BUDGET: Duration = Duration::from_secs(2);
     static CACHE: Mutex<Option<HashMap<String, (Vec<Ipv4Addr>, Instant)>>> = Mutex::new(None);
 
     let key = name.trim_end_matches('.').to_ascii_lowercase();
-    if let Ok(guard) = CACHE.lock() {
-        if let Some((addrs, at)) = guard.as_ref().and_then(|m| m.get(&key)) {
-            if at.elapsed() < TTL && !addrs.is_empty() {
-                return addrs.clone();
-            }
+    let cached = CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|m| m.get(&key).cloned()));
+    if let Some((addrs, at)) = &cached {
+        if at.elapsed() < GENUINE_TTL && !addrs.is_empty() {
+            return addrs.clone();
         }
     }
     let query = dns_client::build_query(&key, 0x7A7A);
-    let mut out: Vec<Ipv4Addr> = Vec::new();
-    for server in REFERENCE_V4 {
-        let Ok(ip) = server.parse::<Ipv4Addr>() else {
-            continue;
-        };
-        if let Ok(reply) = dns_client::query_raw_via(&query, ip, 0, BUDGET) {
-            out = dns_client::answer_addrs(&reply)
-                .into_iter()
-                .filter_map(|a| match a {
-                    IpAddr::V4(v4) if is_public_v4(v4) => Some(v4),
-                    _ => None,
-                })
-                .collect();
-            if !out.is_empty() {
-                break;
-            }
-        }
-    }
-    if !out.is_empty() {
+    let servers: Vec<Ipv4Addr> = REFERENCE_V4.iter().filter_map(|s| s.parse().ok()).collect();
+    let fresh = first_answer(&servers, GENUINE_BUDGET, move |server| {
+        dns_client::query_raw_via(&query, server, 0, GENUINE_BUDGET)
+            .map(|reply| public_v4_answers(&reply))
+            .unwrap_or_default()
+    });
+    if !fresh.is_empty() {
         if let Ok(mut guard) = CACHE.lock() {
             guard
                 .get_or_insert_with(HashMap::new)
-                .insert(key, (out.clone(), Instant::now()));
+                .insert(key, (fresh.clone(), Instant::now()));
+        }
+        return fresh;
+    }
+    let stale = stale_answer(cached, Instant::now(), GENUINE_STALE_FOR);
+    if !stale.is_empty() {
+        crate::dns_forwarder::log_proxy(&format!(
+            "genuine {}: резолверы не ответили, взят прошлый адрес",
+            key
+        ));
+    }
+    stale
+}
+
+/// How long a genuine answer is served without asking again.
+const GENUINE_TTL: Duration = Duration::from_secs(60);
+
+/// The whole wait for the reference resolvers, asked in parallel. Five seconds
+/// covers the slow tail measured through a tunnel (p90 about 3 s, worst seen
+/// 4.6 s) and still leaves the `Vpn` route its connect budget inside
+/// `GATE_OPEN_BUDGET`.
+const GENUINE_BUDGET: Duration = Duration::from_secs(5);
+
+/// How long the last genuine answer may stand in when a fresh lookup fails.
+/// Bounded so an address from a different day, or a different network, does
+/// not live on forever.
+const GENUINE_STALE_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The public IPv4 addresses in a DNS reply: what `genuine_a` will dial.
+fn public_v4_answers(reply: &[u8]) -> Vec<Ipv4Addr> {
+    dns_client::answer_addrs(reply)
+        .into_iter()
+        .filter_map(|a| match a {
+            IpAddr::V4(v4) if is_public_v4(v4) => Some(v4),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Asks every server at once and returns the first non-empty answer, or an
+/// empty list when none arrives within `budget`. A server that answers with
+/// nothing usable does not end the wait - the others may still. The threads of
+/// the servers that lose the race finish on their own clock (`ask` is bounded
+/// by the caller) and their answers are dropped.
+fn first_answer<F>(servers: &[Ipv4Addr], budget: Duration, ask: F) -> Vec<Ipv4Addr>
+where
+    F: Fn(Ipv4Addr) -> Vec<Ipv4Addr> + Send + Sync + 'static,
+{
+    let ask = std::sync::Arc::new(ask);
+    let (tx, rx) = mpsc::channel();
+    for &server in servers {
+        let ask = ask.clone();
+        let tx = tx.clone();
+        // A thread that cannot be started is a server not asked, not an error:
+        // the others still race, and the moved sender is dropped with it.
+        let _ = thread::Builder::new()
+            .name("genuine-a".to_string())
+            .spawn(move || {
+                let _ = tx.send(ask(server));
+            });
+    }
+    drop(tx);
+    let deadline = Instant::now() + budget;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Vec::new();
+        }
+        match rx.recv_timeout(left) {
+            Ok(addrs) if !addrs.is_empty() => return addrs,
+            Ok(_) => continue,
+            // Out of time, or every server has answered with nothing.
+            Err(_) => return Vec::new(),
         }
     }
-    out
+}
+
+/// The cached answer when it is young enough to stand in for a failed lookup.
+fn stale_answer(
+    cached: Option<(Vec<Ipv4Addr>, Instant)>,
+    now: Instant,
+    max_age: Duration,
+) -> Vec<Ipv4Addr> {
+    match cached {
+        Some((addrs, at)) if now.saturating_duration_since(at) < max_age => addrs,
+        _ => Vec::new(),
+    }
 }
 
 /// An address Google could actually be at. Not the DPI's stubs, and not the
@@ -3109,5 +3193,102 @@ mod tests {
             dns_client::question_name(&queries[0]).as_deref(),
             Some("warm-unseen.example")
         );
+    }
+
+    // ---- genuine_a: the parallel lookup and the stale stand-in.
+
+    fn ip(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    /// The fast server wins without waiting for the slow one: the old
+    /// one-after-the-other order made a slow 8.8.8.8 cost its whole budget
+    /// before 1.1.1.1 was even asked.
+    #[test]
+    fn genuine_lookup_takes_the_first_server_to_answer() {
+        let slow = ip("8.8.8.8");
+        let started = Instant::now();
+        let got = first_answer(&[slow, ip("1.1.1.1")], Duration::from_secs(5), move |s| {
+            if s == slow {
+                thread::sleep(Duration::from_millis(1500));
+                vec![ip("142.250.1.1")]
+            } else {
+                thread::sleep(Duration::from_millis(50));
+                vec![ip("172.217.115.4")]
+            }
+        });
+        assert_eq!(got, vec![ip("172.217.115.4")]);
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+    }
+
+    /// A server with nothing usable (a stub, a fake-IP answer filtered to
+    /// nothing) must not end the wait while another may still answer.
+    #[test]
+    fn genuine_lookup_waits_past_an_empty_answer() {
+        let empty = ip("8.8.8.8");
+        let got = first_answer(&[empty, ip("1.1.1.1")], Duration::from_secs(5), move |s| {
+            if s == empty {
+                Vec::new()
+            } else {
+                thread::sleep(Duration::from_millis(300));
+                vec![ip("172.217.115.4")]
+            }
+        });
+        assert_eq!(got, vec![ip("172.217.115.4")]);
+    }
+
+    #[test]
+    fn genuine_lookup_gives_up_at_its_budget() {
+        let started = Instant::now();
+        let got = first_answer(&[ip("8.8.8.8")], Duration::from_millis(200), |_| {
+            thread::sleep(Duration::from_millis(2000));
+            vec![ip("172.217.115.4")]
+        });
+        assert!(got.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+    }
+
+    /// Every server answered with nothing: done at once, not at the budget.
+    #[test]
+    fn genuine_lookup_ends_early_when_every_server_has_nothing() {
+        let started = Instant::now();
+        let got = first_answer(&[ip("8.8.8.8"), ip("1.1.1.1")], Duration::from_secs(5), |_| {
+            Vec::new()
+        });
+        assert!(got.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_recent_genuine_answer_stands_in_for_a_failed_lookup() {
+        let now = Instant::now();
+        let addrs = vec![ip("172.217.115.4")];
+        let an_hour_ago = now.checked_sub(Duration::from_secs(3600)).unwrap();
+        assert_eq!(
+            stale_answer(Some((addrs.clone(), an_hour_ago)), now, GENUINE_STALE_FOR),
+            addrs
+        );
+    }
+
+    #[test]
+    fn an_old_genuine_answer_does_not_stand_in() {
+        let now = Instant::now();
+        let Some(long_ago) = now.checked_sub(GENUINE_STALE_FOR + Duration::from_secs(1)) else {
+            return; // the clock started too recently to represent it
+        };
+        assert!(stale_answer(Some((vec![ip("172.217.115.4")], long_ago)), now, GENUINE_STALE_FOR)
+            .is_empty());
+        assert!(stale_answer(None, now, GENUINE_STALE_FOR).is_empty());
+    }
+
+    /// What may be dialled: a genuine edge address yes, a tunnel's fake IP no.
+    #[test]
+    fn genuine_answers_keep_public_addresses_only() {
+        let name = "daily-cloudcode-pa.googleapis.com";
+        assert_eq!(
+            public_v4_answers(&reply_for(name, 1, [172, 217, 115, 4])),
+            vec![ip("172.217.115.4")]
+        );
+        assert!(public_v4_answers(&reply_for(name, 2, [198, 18, 0, 16])).is_empty());
     }
 }
