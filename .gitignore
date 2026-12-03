@@ -1,0 +1,9 @@
+/target/
+/run/
+/.tools/
+/.exits
+/.group
+/.relay_key
+/src/exits.rs
+/src/relay.rs
+.DS_Store

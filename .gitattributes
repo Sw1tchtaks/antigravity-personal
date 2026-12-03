@@ -1,0 +1,5 @@
+# Unix and macOS launchers must retain LF even in a Windows checkout.
+*.sh text eol=lf
+*.command text eol=lf
+*.desktop text eol=lf
+linux/README.md text eol=lf

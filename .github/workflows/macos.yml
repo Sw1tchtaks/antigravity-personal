@@ -1,0 +1,44 @@
+name: Personal macOS arm64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'personal/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      AG_PERSONAL_OUT: '${{ github.workspace }}/run'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: |
+          rustup set profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin
+          rustc -V
+          test "$(uname -m)" = arm64
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: personal-macos-arm64
+      - name: Run unit tests
+        run: cargo test --locked -- --test-threads=1
+      - name: Build and package
+        run: bash macos/build.command
+      - name: Verify executable
+        run: |
+          target/aarch64-apple-darwin/release/ag_unlocker --version
+          file run/*/*.app/Contents/MacOS/ag_unlocker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Antigravity-Personal-macos-arm64
+          path: run/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
