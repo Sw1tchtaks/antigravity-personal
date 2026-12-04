@@ -369,8 +369,20 @@ fn assemble_nameservers(via_relay: bool, substituters: &[&str]) -> Vec<String> {
     }
 
     if substituters.is_empty() {
-        for s in resolvers::fallback_v4() {
+        let fallback = resolvers::fallback_v4();
+        for s in &fallback {
             servers.push(s.to_string());
+        }
+        // No provider Windows can ask over UDP (the pool is DoH-only since
+        // relay 49): the relay was the rule's only nameserver, so a relay that
+        // was down, quarantined by an antivirus or cut off by a VPN's DNS-leak
+        // filter left the gate names unresolvable - Antigravity's "lookup
+        // daily-cloudcode-pa.googleapis.com: no such host" (field report,
+        // 2026-12-05, Windows behind a VPN). The reference resolvers answer
+        // genuine Google: through a VPN in an allowed region that simply
+        // works, and without one a region refusal says more than "no such host".
+        if fallback.is_empty() {
+            servers.extend(resolvers::REFERENCE_V4.iter().map(|s| s.to_string()));
         }
     } else {
         for s in substituters {
@@ -980,6 +992,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_relay_is_never_the_only_nameserver() {
+        // The built-in pool is DoH-only, so without this the rule held nothing
+        // but the relay, and a relay that did not answer meant "no such host".
+        for via_relay in [true, false] {
+            let servers = assemble_nameservers(via_relay, &[]);
+            assert!(
+                servers.iter().any(|s| s != dns_forwarder::LISTEN_IP && !s.contains(':')),
+                "no IPv4 fallback behind the relay: {:?}",
+                servers
+            );
+        }
+        let servers = assemble_nameservers(true, &[]);
+        assert_eq!(servers.first().map(|s| s.as_str()), Some(dns_forwarder::LISTEN_IP));
     }
 
     #[test]

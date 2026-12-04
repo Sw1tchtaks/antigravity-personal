@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the Windows x64 version on a Mac (or Linux) by cross-compiling with
-# mingw-w64, and packs it into a folder and a .zip next to the macOS build.
+# mingw-w64. The result is a single AG_<version>.exe next to the macOS build.
 #
 # One-time setup on the Mac:
 #   brew install mingw-w64
@@ -30,16 +30,8 @@ else
     OUT="$PWD/run"
 fi
 OUT="${AG_PERSONAL_OUT:-$OUT}"
-NAME="Antigravity-Personal-${VERSION}-windows-x64"
-BUNDLE="$OUT/$NAME"
-rm -rf "$BUNDLE" "$BUNDLE.zip"
-mkdir -p "$BUNDLE"
+mkdir -p "$OUT"
 # AG_<version>.exe: the name a newer copy recognises as an older window to
-# close (instances.rs).
-cp "$BIN" "$BUNDLE/AG_${VERSION}.exe"
-cp windows/README.md "$BUNDLE/README.md"
-cp PROVENANCE.md "$BUNDLE/"
-# The Lucide/Feather icon font is compiled in; its ISC/MIT notice travels along.
-cp assets/lucide-LICENSE.txt "$BUNDLE/THIRD-PARTY-NOTICES.txt"
-(cd "$OUT" && /usr/bin/zip -qr "$NAME.zip" "$NAME")
-printf '\nГотово: %s\nАрхив: %s.zip\n' "$BUNDLE/AG_${VERSION}.exe" "$BUNDLE"
+# close (instances.rs). One file, nothing beside it: the exe is the release.
+cp "$BIN" "$OUT/AG_${VERSION}.exe"
+printf '\nГотово: %s\n' "$OUT/AG_${VERSION}.exe"

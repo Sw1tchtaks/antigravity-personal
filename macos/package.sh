@@ -22,6 +22,9 @@ cp "$BIN" "$APP/Contents/MacOS/ag_unlocker"
 # its ISC/MIT terms require the notice to travel with every copy.
 cp assets/lucide-LICENSE.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 cp macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# The adaptive icon (macOS 26+: light, dark, clear, tinted), compiled from
+# macos/AppIcon.icon by tools/make_icons.sh. Older systems use the .icns.
+cp macos/Assets.car "$APP/Contents/Resources/Assets.car"
 cp PROVENANCE.md "$APP/Contents/Resources/PROVENANCE.md"
 cp PROVENANCE.md README.md "$BUNDLE/"
 cp assets/lucide-LICENSE.txt "$BUNDLE/THIRD-PARTY-NOTICES.txt"
@@ -34,6 +37,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>ag_unlocker</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>local.antigravity.personal</string>
 <key>CFBundleName</key><string>Antigravity Personal</string>
 <key>CFBundleDisplayName</key><string>Antigravity Personal</string>

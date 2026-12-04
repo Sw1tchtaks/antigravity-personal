@@ -643,6 +643,23 @@ fn main() {
         println!("Antigravity Personal {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The Lucide/Feather icon font is compiled in, and its ISC/MIT terms want
+    // their notice to travel with every copy. The Windows release is one exe
+    // with nothing beside it, so the notice lives inside it.
+    if env::args().skip(1).any(|a| {
+        matches!(
+            a.trim_start_matches('-').to_ascii_lowercase().as_str(),
+            "license" | "licence"
+        )
+    }) {
+        println!(
+            "Antigravity Personal {} (c) 2026 Sw1tchtaks. All rights reserved.\n\n\
+             Third-party notices:\n\n{}",
+            env!("CARGO_PKG_VERSION"),
+            include_str!("../assets/lucide-LICENSE.txt")
+        );
+        return;
+    }
 
     if env::args().any(|a| a == background::FORWARDER_FLAG) {
         dns_forwarder::detach_console();

@@ -36,8 +36,6 @@ jobs:
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p out
           cp target/release/ag_unlocker.exe "out/AG_${VERSION}.exe"
-          cp windows/README.md PROVENANCE.md out/
-          cp assets/lucide-LICENSE.txt out/THIRD-PARTY-NOTICES.txt
           timeout 60 "out/AG_${VERSION}.exe" --version
       - uses: actions/upload-artifact@v4
         with:

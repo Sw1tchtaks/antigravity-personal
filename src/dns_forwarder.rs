@@ -169,7 +169,11 @@ pub const LISTEN_PORT: u16 = 53;
 ///     one kills the server alone and the app gives up on it after three restarts.
 /// 49 = DNS-AI is the only built-in DNS provider; NRPT has only the local relay.
 /// 50 = Report observed VPN egress for the relay's open gate connections.
-pub const RELAY_VERSION: u32 = 50;
+/// 51 = NRPT lists 8.8.8.8 and 1.1.1.1 behind the relay, so a relay that does
+///     not answer no longer leaves the gate names unresolvable; a gate
+///     connection waits up to 25 s for a route instead of an instant 502.
+///     Older rules (relay alone) are rewritten by «Включить всё».
+pub const RELAY_VERSION: u32 = 51;
 
 /// Written where an unelevated relay can write and an unelevated unlocker can
 /// read. Absent means a relay from before versioning, i.e. older than anything.

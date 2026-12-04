@@ -608,7 +608,7 @@ fn run_worker(
             Cmd::Deactivate => {
                 ctx.busy(Some("Полная деактивация"));
                 if cfg!(windows) && !is_admin() {
-                    ctx.log(Level::Err, "Для полной деактивации запустите анлокер от администратора.");
+                    ctx.log(Level::Err, "Полной деактивации нужны права администратора: нажмите «Перезапустить от имени администратора» и повторите.");
                     ctx.busy(None);
                     continue;
                 }

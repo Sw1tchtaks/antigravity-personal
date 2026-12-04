@@ -1,13 +1,26 @@
 //! Full rollback: stop writers, undo independent components concurrently, then
 //! remove owned data. Keep the disabled settings on any failure so a retry is
 //! possible and a restart cannot silently enable auto-patching again.
+//!
+//! Every step runs whatever the others did (I45). It used to stop at the first
+//! failure - a scheduled task that would not stop, an Antigravity process that
+//! would not close - and then the DNS rules and the proxy variable were never
+//! taken off: the machine was left pointing Google's names at a relay that was
+//! no longer there, and Antigravity said "no such host" after a "deactivation"
+//! (field report, 2026-12-05). Only deleting our own install directory still
+//! waits for the services to be down, since a running copy holds it.
 
 use std::path::{Path, PathBuf};
 
 pub fn run(manual: &[PathBuf]) -> Vec<String> {
-    if let Err(e) = stop_services() {
-        return vec![e];
-    }
+    let mut errors = Vec::new();
+    let services_down = match stop_services() {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(e);
+            false
+        }
+    };
     let mut targets = crate::find_all_installs();
     targets.extend_from_slice(manual);
     targets = targets
@@ -19,10 +32,9 @@ pub fn run(manual: &[PathBuf]) -> Vec<String> {
         a.to_string_lossy()
             .eq_ignore_ascii_case(&b.to_string_lossy())
     });
-    let mut errors = stop_clients();
-    if !errors.is_empty() {
-        return errors;
-    }
+    // A client that would not close keeps its files locked: those reverts fail
+    // and say so on their own, and everything else still comes off.
+    errors.extend(stop_clients());
     std::thread::scope(|scope| {
         let mut jobs = vec![scope.spawn(remove_network), scope.spawn(remove_environment)];
         for target in &targets {
@@ -35,7 +47,7 @@ pub fn run(manual: &[PathBuf]) -> Vec<String> {
             }
         }
     });
-    if errors.is_empty() {
+    if services_down {
         for dir in [
             crate::background::install_dir(),
             crate::dns_forwarder::log_dir(),

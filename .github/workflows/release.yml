@@ -66,17 +66,13 @@ jobs:
         shell: bash
         run: |
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-          NAME="Antigravity-Personal-${VERSION}-windows-x64"
-          mkdir -p "run/$NAME"
-          cp target/release/ag_unlocker.exe "run/$NAME/AG_${VERSION}.exe"
-          cp windows/README.md PROVENANCE.md "run/$NAME/"
-          cp assets/lucide-LICENSE.txt "run/$NAME/THIRD-PARTY-NOTICES.txt"
-          timeout 60 "run/$NAME/AG_${VERSION}.exe" --version
-          cd run && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null
+          mkdir -p run
+          cp target/release/ag_unlocker.exe "run/AG_${VERSION}.exe"
+          timeout 60 "run/AG_${VERSION}.exe" --version
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: run/*.zip
+          path: run/*.exe
           if-no-files-found: error
 
   publish:
@@ -94,7 +90,7 @@ jobs:
           ls -la dist
           cat > notes.md <<'EOF'
           **macOS (Apple Silicon):** `…-macos-arm64.tar.gz` — распакуйте и откройте «Antigravity Personal.app».
-          **Windows 10/11 x64:** `…-windows-x64.zip` — распакуйте и запустите `AG_<версия>.exe`; инструкция в README.md внутри.
+          **Windows 10/11 x64:** `AG_<версия>.exe` — один файл, запускается без установки.
 
           Сборки без платной подписи: macOS попросит «Всё равно открыть», Windows SmartScreen — «Подробнее → Выполнить в любом случае».
           EOF

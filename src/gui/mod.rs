@@ -122,7 +122,7 @@ impl App {
             log: Vec::new(),
             log_all_selected: false,
             busy: None,
-            main_view: main_view::ViewState::default(),
+            main_view: main_view::ViewState::reopened_for_deactivation(),
             own_proxy_input: settings.own_proxy.clone(),
             custom_dns_input: settings.custom_dns.clone(),
             providers_local: Vec::new(),

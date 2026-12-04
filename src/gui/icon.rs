@@ -8,8 +8,8 @@
 //! The ICO's six layers are all PNG-compressed, and decoding PNG means an
 //! inflate implementation — a dependency, for one 64×64 image. So the 64×64
 //! layer is unpacked to raw RGBA once, at development time, and included as
-//! bytes. `assets/icon_64.rgba` is 64·64·4 and is regenerated from `icon.ico`
-//! whenever the icon changes; nothing decodes anything at runtime.
+//! bytes. `assets/icon_64.rgba` is 64·64·4 and is written by `tools/make_icons.py`
+//! together with `icon.ico`; nothing decodes anything at runtime.
 
 use eframe::egui;
 

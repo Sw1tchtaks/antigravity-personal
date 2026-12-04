@@ -63,7 +63,20 @@ pub(super) struct ViewState {
     antigravity_icon: Option<egui::TextureHandle>,
 }
 
+/// The flag a non-elevated window restarts itself with when «Полная
+/// деактивация» is confirmed: the elevated copy opens on the same dialog.
+pub(super) const DEACTIVATE_FLAG: &str = "--deactivate";
+
 impl ViewState {
+    /// The start state; with `DEACTIVATE_FLAG` the confirmation is already up,
+    /// so the click that asked for elevation is not lost behind the UAC prompt.
+    pub(super) fn reopened_for_deactivation() -> Self {
+        Self {
+            confirm_deactivation: std::env::args().any(|a| a == DEACTIVATE_FLAG),
+            ..Self::default()
+        }
+    }
+
     fn open(&mut self, page: Page) {
         self.page = page;
         self.setup = None;
@@ -1250,6 +1263,17 @@ fn deactivation_dialog(app: &mut App, ctx: &egui::Context) {
         }).inner
     });
     let (confirm, cancel) = dialog.inner;
+    // Without administrator rights the rollback cannot touch the DNS rules or
+    // the scheduled tasks; it used to log that and stop, which read as a button
+    // that does nothing. Ask for the rights instead, and come back here.
+    #[cfg(target_os = "windows")]
+    if confirm && !crate::utils::is_admin() {
+        if crate::utils::relaunch_elevated_with(DEACTIVATE_FLAG) {
+            std::process::exit(0);
+        }
+        app.main_view.confirm_deactivation = false;
+        return;
+    }
     if confirm {
         app.busy = Some("Полная деактивация".into());
         app.worker.send(Cmd::Deactivate);
