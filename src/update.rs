@@ -435,6 +435,62 @@ pub fn remove_previous(old: &Path) {
     }
 }
 
+/// Older releases of this exe in its own folder: `AG_<version>.exe` with a
+/// version below this one. Field report 2026-12-05: on Windows every new
+/// version - downloaded by hand before the updater existed, or left behind
+/// when the old window could not be removed - piled up beside the last one.
+pub fn older_copies<'a>(names: impl IntoIterator<Item = &'a str>, current: &str) -> Vec<&'a str> {
+    names
+        .into_iter()
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower
+                .strip_prefix("ag_")
+                .and_then(|rest| rest.strip_suffix(".exe"))
+                .filter(|ver| ver.starts_with(|c: char| c.is_ascii_digit()))
+                .is_some_and(|ver| newer(ver, current))
+        })
+        .collect()
+}
+
+/// Removes [`older_copies`] beside this exe, on a thread: a copy that is
+/// still running (the window that just updated is exiting) is retried for
+/// half a minute, and one that stays locked is left for the next start.
+#[cfg(windows)]
+pub fn sweep_old_copies() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|me| me.parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let _ = std::thread::Builder::new().name("sweep-old-copies".into()).spawn(move || {
+        for _ in 0..10 {
+            let Ok(entries) = std::fs::read_dir(&dir) else { return };
+            let names: Vec<String> = entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            let old = older_copies(names.iter().map(String::as_str), current_version());
+            if old.is_empty() {
+                return;
+            }
+            let mut left = false;
+            for name in old {
+                if std::fs::remove_file(dir.join(name)).is_err() {
+                    left = true;
+                }
+            }
+            if !left {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn sweep_old_copies() {}
+
 // --- a small HTTPS GET ---------------------------------------------------------
 
 /// GET over HTTPS with redirects (GitHub sends assets to its CDN), `limit`
@@ -663,6 +719,24 @@ mod tests {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn only_older_releases_beside_it_are_swept() {
+        let names = [
+            "AG_2.35.4.exe",
+            "AG_2.36.5.exe",
+            "AG_2.36.6.exe",
+            "AG_2.36.7.exe",
+            "ag_2.36.1 (1).exe",
+            "AG_Personal.exe",
+            "notes.txt",
+            "AG_2.36.5.exe.part",
+        ];
+        assert_eq!(
+            older_copies(names, "2.36.6"),
+            vec!["AG_2.35.4.exe", "AG_2.36.5.exe", "ag_2.36.1 (1).exe"]
         );
     }
 }

@@ -274,3 +274,45 @@ pub fn dot(ui: &mut egui::Ui, color: egui::Color32) {
         ui.painter().circle_filled(rect.center(), 4.0, color);
     }
 }
+
+/// The two line icons beside the version.
+#[derive(Clone, Copy)]
+pub enum SmallIcon {
+    /// Lucide `refresh-cw`, from the font.
+    Refresh,
+    /// Lucide `arrow-down`, drawn: the subset font has no arrow, and two
+    /// strokes on Lucide's 24-unit grid are the glyph itself.
+    Download,
+}
+
+/// A frameless 22-point icon button in the theme toggle's manner: the icon
+/// only, a background on hover.
+pub fn small_icon_button(ui: &mut egui::Ui, icon: SmallIcon, enabled: bool) -> egui::Response {
+    let colors = theme::palette(ui);
+    const SIZE: f32 = 13.0;
+    let text = match icon {
+        SmallIcon::Refresh => REFRESH,
+        SmallIcon::Download => "",
+    };
+    let button = egui::Button::new(
+        egui::RichText::new(text)
+            .font(theme::icon_font(SIZE))
+            .color(colors.muted),
+    )
+    .frame_when_inactive(false)
+    .min_size(egui::vec2(22.0, 22.0));
+    let response = ui
+        .add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let SmallIcon::Download = icon {
+        let c = response.rect.center();
+        let k = SIZE / 24.0;
+        let at = |x: f32, y: f32| egui::pos2(c.x + (x - 12.0) * k, c.y + (y - 12.0) * k);
+        let stroke = Stroke::new(2.0 * k, colors.muted);
+        let painter = ui.painter();
+        painter.line_segment([at(12.0, 5.0), at(12.0, 19.0)], stroke);
+        painter.line(vec![at(19.0, 12.0), at(12.0, 19.0), at(5.0, 12.0)], stroke);
+    }
+    response
+}
+

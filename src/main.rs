@@ -702,6 +702,8 @@ fn main() {
     // A window of an older release left open would keep re-applying its own
     // state under this one.
     instances::close_others();
+    // And their files: on Windows each release is its own `AG_<version>.exe`.
+    update::sweep_old_copies();
 
     if tui::requested() {
         run_tui(None);

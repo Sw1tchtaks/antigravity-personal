@@ -630,7 +630,13 @@ pub fn headline(f: &Facts) -> Headline {
     // Without third parties the user's VPN or own proxy is the only way to
     // Google, and right now there is neither: say so before anything about a
     // 400, which this explains.
-    if let Some(tunnel) = &f.no_route {
+    //
+    // Not while the model answers, though: then Antigravity has a way to
+    // Google that the relay's table does not see (a VPN it cannot recognise,
+    // a client outside our proxy), and «нужен VPN» would contradict what the
+    // user is looking at. Field report 2026-12-05, Throne on Windows.
+    let answering = f.answer.is_some_and(|a| a <= crate::gate::RECENT);
+    if let Some(tunnel) = f.no_route.as_ref().filter(|_| !answering) {
         let why = match tunnel.as_deref() {
             None => "VPN не включён, свой прокси не задан".to_string(),
             Some("") => "VPN включён, но страну его выхода узнать не удалось".to_string(),
@@ -831,6 +837,18 @@ mod tests {
         });
         assert!(ru.detail.contains("VPN выходит в RU"), "{}", ru.detail);
         assert_eq!(headline(&working()).title, "Всё включено");
+    }
+
+    /// Field report 2026-12-05: Throne on Windows, the model answering, and the
+    /// card still asking for a VPN.
+    #[test]
+    fn a_model_that_answers_needs_no_vpn_card() {
+        let f = Facts {
+            no_route: Some(None),
+            answer: Some(secs(60)),
+            ..working()
+        };
+        assert_ne!(headline(&f).title, "Нужен VPN или свой прокси");
     }
 
     /// G50, the report that started this: a refusal, then quiet. Quiet is not

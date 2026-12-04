@@ -190,78 +190,72 @@ fn navigation(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        // One block pinned to the bottom, read top-down inside.
-        ui.vertical(|ui| version_corner(app, ui));
+        version_corner(app, ui);
     });
 }
 
 /// The bottom of the navigation, just above «Служба запущена»: this build's
-/// version, then a newer one's offer when GitHub has it, or the button to ask
-/// GitHub now.
+/// version and, right of it, one small line icon - ⟳ asks GitHub now, ↓ when
+/// it has found a newer release installs it. Drawn bottom-up.
 fn version_corner(app: &mut App, ui: &mut egui::Ui) {
     use crate::update::Phase;
     let colors = theme::palette(ui);
     let small = |text: String, color| egui::RichText::new(text).size(12.0).color(color);
-    ui.label(small(
-        format!("Версия {}", crate::update::current_version()),
-        colors.muted,
-    ));
-    let check_button = |app: &mut App, ui: &mut egui::Ui| {
-        ui.add_space(2.0);
-        if widgets::command(ui, widgets::REFRESH, "Проверить обновления", false, !app.is_busy())
-            .on_hover_text("Спросит у GitHub, есть ли версия новее.")
-            .clicked()
-        {
-            let ctx = ui.ctx().clone();
-            app.updater.check_now(Box::new(move || ctx.request_repaint()));
-        }
-    };
-    match app.updater.phase() {
-        Phase::Done => {}
-        Phase::Idle => check_button(app, ui),
-        Phase::Checking => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(small("Проверяю…".into(), colors.muted));
-            });
-        }
-        Phase::Latest => {
-            ui.label(small("Это последняя версия".into(), colors.muted));
-            check_button(app, ui);
-        }
-        Phase::CheckFailed(why) => {
-            ui.add(egui::Label::new(small(format!("Не проверилось: {why}"), colors.warn)).wrap());
-            check_button(app, ui);
-        }
-        Phase::Available(release) => {
-            ui.add_space(2.0);
-            let label = format!("Обновить до {}", release.version);
-            if widgets::command(ui, widgets::REFRESH, &label, true, !app.is_busy())
-                .on_hover_text(
-                    "Скачает новую версию с GitHub, проверит её контрольную сумму, \
+    let phase = app.updater.phase();
+    if matches!(phase, Phase::Done) {
+        return;
+    }
+    let mut clicked = false;
+    // `horizontal`, not a layout: a layout takes the whole column and centres
+    // the row in it; this is one row at the bottom.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(small(
+            format!("Версия {}", crate::update::current_version()),
+            colors.muted,
+        ));
+        match &phase {
+            Phase::Checking | Phase::Installing(_) => {
+                ui.add_space(4.0);
+                ui.add(egui::Spinner::new().size(12.0).color(colors.muted));
+            }
+            Phase::Available(r) | Phase::Failed(r, _) => {
+                let hint = format!(
+                    "Обновить до {} — скачает её с GitHub, сверит контрольную сумму, \
                      заменит приложение и службу и перезапустит окно.",
-                )
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                app.updater.install(release, Box::new(move || ctx.request_repaint()));
+                    r.version
+                );
+                clicked = widgets::small_icon_button(ui, widgets::SmallIcon::Download, !app.is_busy())
+                    .on_hover_text(hint)
+                    .clicked();
+            }
+            _ => {
+                let hint = if matches!(phase, Phase::Latest) {
+                    "Это последняя версия. Проверить ещё раз"
+                } else {
+                    "Проверить обновления"
+                };
+                clicked = widgets::small_icon_button(ui, widgets::SmallIcon::Refresh, !app.is_busy())
+                    .on_hover_text(hint)
+                    .clicked();
             }
         }
-        Phase::Installing(release) => {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(small(format!("Ставлю {}…", release.version), colors.muted));
-            });
+    });
+    if clicked {
+        let ctx = ui.ctx().clone();
+        let repaint = Box::new(move || ctx.request_repaint());
+        match phase.clone() {
+            Phase::Available(r) | Phase::Failed(r, _) => app.updater.install(r, repaint),
+            _ => app.updater.check_now(repaint),
         }
-        Phase::Failed(release, why) => {
-            ui.add_space(2.0);
-            if widgets::command(ui, widgets::REFRESH, "Повторить", false, !app.is_busy()).clicked() {
-                let ctx = ui.ctx().clone();
-                app.updater.install(release, Box::new(move || ctx.request_repaint()));
-            }
-            ui.add(egui::Label::new(small(format!("Не обновилось: {why}"), colors.warn)).wrap());
-        }
+    }
+    let warning = match &phase {
+        Phase::Failed(_, why) => Some(format!("Не обновилось: {why}")),
+        Phase::CheckFailed(why) => Some(format!("Не проверилось: {why}")),
+        _ => None,
+    };
+    if let Some(text) = warning {
+        ui.add(egui::Label::new(small(text, colors.warn)).wrap());
     }
 }
 

@@ -81,7 +81,11 @@ pub fn detect() -> Option<Egress> {
 /// The default route that belongs to real hardware, and whether a tunnel takes
 /// the traffic from it - by its own `0.0.0.0/0`, or by the `0.0.0.0/1` +
 /// `128.0.0.0/1` pair that OpenVPN, sing-box (Throne's TUN mode) and others
-/// lay over the default route instead of replacing it. `Get-NetAdapter -Physical`
+/// lay over the default route instead of replacing it - or, whatever the routes
+/// look like, by Windows itself sending a packet for 8.8.8.8 out of an adapter
+/// that is not hardware (`Find-NetRoute`, the stack's own choice). Field
+/// report 2026-12-05: Throne carried Antigravity and the window saw no VPN.
+/// `Get-NetAdapter -Physical`
 /// drops WireGuard/TAP tunnels and the Hyper-V/VMware virtual switches in one
 /// go, and requiring a real next hop drops host-only adapters, which carry a
 /// gateway address but no default route.
@@ -98,6 +102,9 @@ if ($mine.Count -eq 0) { 'none' } else { \
       -ErrorAction SilentlyContinue).InterfaceMetric} | Select-Object -First 1; \
   $split=@(Get-NetRoute -DestinationPrefix '0.0.0.0/1','128.0.0.0/1' -PolicyStore ActiveStore -ErrorAction SilentlyContinue); \
   $vpn=@(@($def)+@($split) | Where-Object {$phys -notcontains $_.ifIndex}).Count -gt 0; \
+  $way=@(Find-NetRoute -RemoteIPAddress 8.8.8.8 -ErrorAction SilentlyContinue | \
+    Where-Object {$_.InterfaceIndex} | Select-Object -First 1); \
+  if ($way.Count -gt 0 -and $phys -notcontains $way[0].InterfaceIndex) { $vpn=$true }; \
   '{0}|{1}|{2}' -f $best.ifIndex,$best.NextHop,$vpn }";
 
     let out = powershell(SCRIPT)?;
