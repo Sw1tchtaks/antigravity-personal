@@ -471,8 +471,10 @@ impl App {
                     return;
                 }
                 let on = !self.status.as_ref().is_some_and(|s| s.bypass_on());
-                let group_configured = self.status.as_ref().is_some_and(|s| s.group_proxy_configured);
-                for cap in ops::bypass_order(on, group_configured) {
+                let with_dns = self.status.as_ref().is_none_or(|s| {
+                    ops::substitution_useful(s.third_party.is_on(), &s.custom_dns_text)
+                });
+                for cap in ops::bypass_order(on, with_dns) {
                     self.worker.send(Cmd::Set(cap, on));
                 }
             }

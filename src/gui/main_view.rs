@@ -189,6 +189,54 @@ fn navigation(app: &mut App, ui: &mut egui::Ui) {
             app.log_all_selected = false;
         }
     }
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        version_corner(app, ui);
+    });
+}
+
+/// The bottom of the navigation, just above «Служба запущена»: this build's
+/// version, and a newer one's offer when GitHub has it. Drawn bottom-up, so the
+/// version line comes first.
+fn version_corner(app: &mut App, ui: &mut egui::Ui) {
+    use crate::update::Phase;
+    let colors = theme::palette(ui);
+    let small = |text: String, color| egui::RichText::new(text).size(12.0).color(color);
+    ui.label(small(
+        format!("Версия {}", crate::update::current_version()),
+        colors.muted,
+    ));
+    match app.updater.phase() {
+        Phase::Idle | Phase::Done => {}
+        Phase::Available(release) => {
+            ui.add_space(2.0);
+            let label = format!("Обновить до {}", release.version);
+            if widgets::command(ui, widgets::REFRESH, &label, true, !app.is_busy())
+                .on_hover_text(
+                    "Скачает новую версию с GitHub, проверит её контрольную сумму, \
+                     заменит приложение и службу и перезапустит окно.",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                app.updater.install(release, Box::new(move || ctx.request_repaint()));
+            }
+        }
+        Phase::Installing(release) => {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(small(format!("Ставлю {}…", release.version), colors.muted));
+            });
+        }
+        Phase::Failed(release, why) => {
+            ui.add_space(2.0);
+            if widgets::command(ui, widgets::REFRESH, "Повторить", false, !app.is_busy()).clicked() {
+                let ctx = ui.ctx().clone();
+                app.updater.install(release, Box::new(move || ctx.request_repaint()));
+            }
+            ui.add(egui::Label::new(small(format!("Не обновилось: {why}"), colors.warn)).wrap());
+        }
+    }
 }
 
 fn page_content(app: &mut App, ui: &mut egui::Ui) {
@@ -494,8 +542,14 @@ fn account_controls(app: &mut App, ui: &mut egui::Ui) {
 
 fn network_controls(app: &mut App, ui: &mut egui::Ui) {
     section_title(ui, "Сеть и прокси");
-    let caps = [Cap::Dns, Cap::LocalProxy, Cap::OwnProxy];
-    for (index, cap) in caps.into_iter().enumerate() {
+    // On macOS the DNS switch is a route only third-party services use, so it
+    // lives beside their switch in the advanced section, not up here.
+    let caps: &[Cap] = if cfg!(target_os = "macos") {
+        &[Cap::LocalProxy, Cap::OwnProxy]
+    } else {
+        &[Cap::Dns, Cap::LocalProxy, Cap::OwnProxy]
+    };
+    for (index, &cap) in caps.iter().enumerate() {
         if index > 0 {
             ui.separator();
         }
@@ -525,11 +579,10 @@ fn bypass_master(app: &mut App, ui: &mut egui::Ui) {
         );
     });
     if flipped {
-        let group_configured = app
-            .status
-            .as_ref()
-            .is_some_and(|s| s.group_proxy_configured);
-        for cap in crate::ops::bypass_order(on, group_configured) {
+        let with_dns = app.status.as_ref().is_none_or(|s| {
+            crate::ops::substitution_useful(s.third_party.is_on(), &s.custom_dns_text)
+        });
+        for cap in crate::ops::bypass_order(on, with_dns) {
             app.worker.send(Cmd::Set(cap, on));
         }
     }
@@ -652,6 +705,10 @@ fn advanced_network(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.separator();
     cap_row(app, ui, Cap::ThirdParty);
+    if cfg!(target_os = "macos") {
+        ui.separator();
+        cap_row(app, ui, Cap::Dns);
+    }
     ui.separator();
     providers_list(app, ui);
 }

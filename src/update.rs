@@ -1,4 +1,631 @@
-//! Personal builds are updated manually; never query or advertise upstream releases.
+//! Updates from this project's own GitHub releases - never from upstream.
+//!
+//! The window asks GitHub's API for the latest release now and then, and when
+//! it is newer than this build it offers it (owner, 2026-12-05: «если есть
+//! новая версия … по крайней мере предлагать установить»). Nothing installs
+//! without the click. The click downloads the one asset for this platform,
+//! checks it against the SHA-256 GitHub publishes for it (`digest`) - an asset
+//! without one is not installed - puts it in place of this copy and starts it
+//! with [`AFTER_UPDATE_FLAG`], which brings the background service onto the new
+//! build and removes what the old one left behind.
+//!
+//! The requests carry nothing about the user: a fixed User-Agent and the URL.
+
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustls::pki_types::ServerName;
+
+/// Where releases come from.
+pub const REPO: &str = "Sw1tchtaks/antigravity-personal";
+
+/// Passed to the new copy, followed by the path of the old one.
+pub const AFTER_UPDATE_FLAG: &str = "--after-update";
+
+/// How often a window left open asks again.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// The first check waits for the window and the service to settle.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
+const CONNECT_BUDGET: Duration = Duration::from_secs(10);
+const READ_BUDGET: Duration = Duration::from_secs(60);
+const API_LIMIT: usize = 2 * 1024 * 1024;
+const ASSET_LIMIT: usize = 128 * 1024 * 1024;
+const USER_AGENT: &str = "AntigravityPersonal-updater";
+
 pub fn current_version() -> &'static str {
     option_env!("AG_FULL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+/// A release this platform can install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub asset: String,
+    pub url: String,
+    /// Lower-case hex SHA-256 of the asset, as GitHub published it.
+    pub sha256: String,
+}
+
+/// What the window shows about updates.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Phase {
+    /// Nothing newer, or not asked yet.
+    #[default]
+    Idle,
+    Available(Release),
+    Installing(Release),
+    /// The new copy is started; this one is to close.
+    Done,
+    Failed(Release, String),
+}
+
+/// The asset of `version` built for this platform, by the release workflow's
+/// names (`.github/workflows/release.yml`).
+pub fn asset_name(version: &str) -> Option<String> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(format!("Antigravity-Personal-{version}-macos-arm64.tar.gz"))
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(format!("AG_{version}.exe"))
+    } else {
+        None
+    }
+}
+
+/// Whether `candidate` is a later version than `current`: numeric parts
+/// compared in order, a missing part counting as 0.
+pub fn newer(current: &str, candidate: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.trim()
+            .trim_start_matches('v')
+            .split(['.', '_', '-'])
+            .map_while(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let (a, b) = (parts(current), parts(candidate));
+    if b.is_empty() {
+        return false;
+    }
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return y > x;
+        }
+    }
+    false
+}
+
+/// The installable release in the API's answer for `releases/latest`.
+pub fn parse_latest(json: &str) -> Option<Release> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if v.get("draft").and_then(|d| d.as_bool()) == Some(true)
+        || v.get("prerelease").and_then(|d| d.as_bool()) == Some(true)
+    {
+        return None;
+    }
+    let version = v.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
+    let wanted = asset_name(&version)?;
+    let asset = v
+        .get("assets")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(wanted.as_str()))?;
+    let url = asset.get("browser_download_url")?.as_str()?.to_string();
+    let sha256 = asset
+        .get("digest")?
+        .as_str()?
+        .strip_prefix("sha256:")?
+        .to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !url.starts_with("https://github.com/") {
+        return None;
+    }
+    Some(Release {
+        version,
+        asset: wanted,
+        url,
+        sha256,
+    })
+}
+
+/// Asks GitHub for the latest release; `Some` when it is newer than this build
+/// and has an asset for this platform.
+pub fn check() -> Result<Option<Release>, String> {
+    let body = get(
+        &format!("https://api.github.com/repos/{REPO}/releases/latest"),
+        "application/vnd.github+json",
+        API_LIMIT,
+    )?;
+    let text = String::from_utf8_lossy(&body);
+    Ok(parse_latest(&text).filter(|r| newer(current_version(), &r.version)))
+}
+
+// --- the window's side --------------------------------------------------------
+
+/// The update state the window draws, filled by background threads.
+#[derive(Clone)]
+pub struct Updater {
+    phase: Arc<Mutex<Phase>>,
+}
+
+impl Updater {
+    /// Starts the periodic check. `repaint` wakes the window when it finds one.
+    pub fn start(repaint: Box<dyn Fn() + Send>) -> Self {
+        let phase = Arc::new(Mutex::new(Phase::Idle));
+        let shared = phase.clone();
+        let _ = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                std::thread::sleep(FIRST_CHECK_AFTER);
+                loop {
+                    if let Ok(Some(release)) = check() {
+                        if let Ok(mut p) = shared.lock() {
+                            // Never interrupt an install, and never re-offer what
+                            // already failed until a newer one appears.
+                            let replace = match &*p {
+                                Phase::Idle => true,
+                                Phase::Available(r) => r != &release,
+                                Phase::Failed(r, _) => r.version != release.version,
+                                Phase::Installing(_) | Phase::Done => false,
+                            };
+                            if replace {
+                                *p = Phase::Available(release);
+                                repaint();
+                            }
+                        }
+                    }
+                    std::thread::sleep(CHECK_EVERY);
+                }
+            });
+        Self { phase }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Installs `release` on a thread of its own; the phase says how it went.
+    pub fn install(&self, release: Release, repaint: Box<dyn Fn() + Send>) {
+        if let Ok(mut p) = self.phase.lock() {
+            *p = Phase::Installing(release.clone());
+        }
+        let shared = self.phase.clone();
+        let _ = std::thread::Builder::new()
+            .name("update-install".into())
+            .spawn(move || {
+                let next = match install(&release) {
+                    Ok(()) => Phase::Done,
+                    Err(e) => Phase::Failed(release, e),
+                };
+                if let Ok(mut p) = shared.lock() {
+                    *p = next;
+                }
+                repaint();
+            });
+    }
+}
+
+// --- installing ---------------------------------------------------------------
+
+/// Downloads, verifies and puts `release` in place of this copy, then starts it.
+pub fn install(release: &Release) -> Result<(), String> {
+    let bytes = get(&release.url, "application/octet-stream", ASSET_LIMIT)?;
+    let got = sha256_hex(&bytes);
+    if got != release.sha256 {
+        return Err(format!(
+            "контрольная сумма не совпала (ожидалась {}, получена {})",
+            &release.sha256[..12],
+            &got[..12]
+        ));
+    }
+    install_bytes(release, &bytes)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// The `.app` this process runs from.
+#[cfg(target_os = "macos")]
+fn bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "macos")]
+fn install_bytes(release: &Release, bytes: &[u8]) -> Result<(), String> {
+    use std::process::Command;
+    let bundle = bundle_path().ok_or("приложение запущено не из .app — обновите вручную")?;
+    let parent = bundle.parent().ok_or("нет папки приложения")?.to_path_buf();
+    let name = bundle
+        .file_name()
+        .ok_or("нет имени приложения")?
+        .to_string_lossy()
+        .to_string();
+
+    let work = std::env::temp_dir().join(format!("agp-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("временная папка: {e}"))?;
+    let result = (|| {
+        let archive = work.join(&release.asset);
+        std::fs::write(&archive, bytes).map_err(|e| format!("запись архива: {e}"))?;
+        let ok = Command::new("/usr/bin/tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&work)
+            .status()
+            .map_err(|e| format!("распаковка: {e}"))?
+            .success();
+        if !ok {
+            return Err("архив не распаковался".to_string());
+        }
+        let fresh = find_app(&work).ok_or("в архиве нет приложения")?;
+        // The new build has to say it is the version it was downloaded as.
+        let exe = fresh.join("Contents/MacOS/ag_unlocker");
+        let said = Command::new(&exe)
+            .arg("--version")
+            .output()
+            .map_err(|e| format!("новая версия не запускается: {e}"))?;
+        let said = String::from_utf8_lossy(&said.stdout);
+        if !said.contains(&release.version) {
+            return Err(format!("в архиве не та версия: {}", said.trim()));
+        }
+
+        let staged = parent.join(format!(".{name}.new"));
+        let old = parent.join(format!(".{name}.old"));
+        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir_all(&old);
+        let copied = Command::new("/usr/bin/ditto")
+            .arg(&fresh)
+            .arg(&staged)
+            .status()
+            .map_err(|e| format!("копирование: {e}"))?
+            .success();
+        if !copied {
+            return Err(format!("не скопировать в {}", parent.display()));
+        }
+        crate::macos::strip_quarantine(&staged);
+        std::fs::rename(&bundle, &old).map_err(|e| format!("старая версия не убирается: {e}"))?;
+        if let Err(e) = std::fs::rename(&staged, &bundle) {
+            let _ = std::fs::rename(&old, &bundle);
+            return Err(format!("новая версия не встаёт на место: {e}"));
+        }
+        // Started by `open` once this process is gone, so the system sees one
+        // instance of the app, not two.
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 1; /usr/bin/open -n \"$0\" --args \"$1\" \"$2\"")
+            .arg(&bundle)
+            .arg(AFTER_UPDATE_FLAG)
+            .arg(&old)
+            .spawn()
+            .map_err(|e| format!("новая версия не запустилась: {e}"))?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn find_app(dir: &Path) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "app") {
+            return Some(path);
+        }
+        if path.is_dir() {
+            if let Some(found) = find_app(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn install_bytes(release: &Release, bytes: &[u8]) -> Result<(), String> {
+    use std::process::Command;
+    let exe = std::env::current_exe().map_err(|e| format!("нет пути к exe: {e}"))?;
+    let dir = exe.parent().ok_or("нет папки программы")?;
+    let fresh = dir.join(&release.asset);
+    if fresh == exe {
+        return Err("эта версия уже запущена".into());
+    }
+    let part = dir.join(format!("{}.part", release.asset));
+    std::fs::write(&part, bytes).map_err(|e| format!("запись в {}: {e}", dir.display()))?;
+    let _ = std::fs::remove_file(&fresh);
+    std::fs::rename(&part, &fresh).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("новая версия не встаёт на место: {e}")
+    })?;
+    // An elevated window starts it elevated too, which the service update needs.
+    Command::new(&fresh)
+        .arg(AFTER_UPDATE_FLAG)
+        .arg(&exe)
+        .spawn()
+        .map_err(|e| format!("новая версия не запустилась: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn install_bytes(_release: &Release, _bytes: &[u8]) -> Result<(), String> {
+    Err("для этой системы обновление ставится вручную".into())
+}
+
+/// Run by the new copy when started with [`AFTER_UPDATE_FLAG`]: the old copy it
+/// replaced, if one was named.
+pub fn previous_copy() -> Option<PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == AFTER_UPDATE_FLAG)?;
+    args.get(i + 1).map(PathBuf::from)
+}
+
+/// Removes the copy the update replaced. Waits for it to exit (Windows keeps a
+/// running exe locked), and only ever removes what the installer named: the
+/// `.app.old` beside this bundle, or an `AG_*.exe` that is not this one.
+pub fn remove_previous(old: &Path) {
+    let Ok(me) = std::env::current_exe() else { return };
+    let name = old
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let expected = if cfg!(target_os = "macos") {
+        name.starts_with('.') && name.ends_with(".app.old")
+    } else {
+        name.starts_with("AG_") && name.ends_with(".exe") && old != me
+    };
+    if !expected {
+        return;
+    }
+    for _ in 0..30 {
+        let gone = if old.is_dir() {
+            std::fs::remove_dir_all(old).is_ok()
+        } else {
+            std::fs::remove_file(old).is_ok() || !old.exists()
+        };
+        if gone {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+// --- a small HTTPS GET ---------------------------------------------------------
+
+/// GET over HTTPS with redirects (GitHub sends assets to its CDN), `limit`
+/// bytes at most.
+fn get(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let mut url = url.to_string();
+    for _ in 0..5 {
+        let (host, path) = split_url(&url).ok_or_else(|| format!("не https-адрес: {url}"))?;
+        let resp = request(&host, &path, accept, limit)?;
+        match resp.status {
+            200 => return Ok(resp.body),
+            301 | 302 | 303 | 307 | 308 => {
+                url = resp.location.ok_or("переадресация без адреса")?;
+            }
+            404 => return Err("релиз не найден".into()),
+            s => return Err(format!("GitHub ответил {s}")),
+        }
+    }
+    Err("слишком много переадресаций".into())
+}
+
+fn split_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() || host.contains(['@', ':', ' ']) {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), path.to_string()))
+}
+
+struct Response {
+    status: u16,
+    location: Option<String>,
+    body: Vec<u8>,
+}
+
+fn request(host: &str, path: &str, accept: &str, limit: usize) -> Result<Response, String> {
+    let addrs: Vec<_> = (host, 443u16)
+        .to_socket_addrs()
+        .map_err(|e| format!("{host}: {e}"))?
+        .collect();
+    let mut sock = None;
+    let mut last = String::from("нет адресов");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_BUDGET) {
+            Ok(s) => {
+                sock = Some(s);
+                break;
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    let sock = sock.ok_or_else(|| format!("{host}: {last}"))?;
+    sock.set_read_timeout(Some(READ_BUDGET)).ok();
+    sock.set_write_timeout(Some(READ_BUDGET)).ok();
+    let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+    let tls = rustls::ClientConnection::new(crate::proxy::probe_config(), name)
+        .map_err(|e| e.to_string())?;
+    let mut stream = rustls::StreamOwned::new(tls, sock);
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nAccept: {accept}\r\n\
+         Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("{host}: {e}"))?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > limit + 64 * 1024 {
+                    return Err("ответ слишком большой".into());
+                }
+            }
+            // Servers that close without close_notify: what arrived is the answer.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(format!("{host}: {e}")),
+        }
+    }
+    parse_response(&raw)
+}
+
+fn parse_response(raw: &[u8]) -> Result<Response, String> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("ответ без заголовков")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or("нет кода ответа")?;
+    let mut location = None;
+    let mut chunked = false;
+    let mut length = None;
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "location" => location = Some(v.to_string()),
+            "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+            "content-length" => length = v.parse::<usize>().ok(),
+            _ => {}
+        }
+    }
+    let body = &raw[split + 4..];
+    let body = if chunked {
+        dechunk(body).ok_or("оборванный ответ")?
+    } else if let Some(n) = length {
+        if body.len() < n {
+            return Err("оборванный ответ".into());
+        }
+        body[..n].to_vec()
+    } else {
+        body.to_vec()
+    };
+    Ok(Response {
+        status,
+        location,
+        body,
+    })
+}
+
+fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = body.windows(2).position(|w| w == b"\r\n")?;
+        let size_text = std::str::from_utf8(&body[..line_end]).ok()?;
+        let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
+        body = &body[line_end + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if body.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&body[..size]);
+        body = &body[size + 2..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_by_number_not_by_text() {
+        assert!(newer("2.36.1", "2.36.2"));
+        assert!(newer("2.36.1", "2.37.0"));
+        assert!(newer("2.9.0", "2.10.0"));
+        assert!(newer("2.36", "2.36.1"));
+        assert!(newer("2.36.1", "v3.0.0"));
+        assert!(!newer("2.36.1", "2.36.1"));
+        assert!(!newer("2.36.1", "2.36.0"));
+        assert!(!newer("2.36.1", "garbage"));
+    }
+
+    fn release_json(digest: &str) -> String {
+        let v = "9.9.9";
+        let name = asset_name(v).unwrap_or_else(|| "none".into());
+        format!(
+            r#"{{"tag_name":"v{v}","draft":false,"prerelease":false,"assets":[
+                {{"name":"other.zip","browser_download_url":"https://github.com/x/other.zip","digest":"sha256:{d}"}},
+                {{"name":"{name}","browser_download_url":"https://github.com/{REPO}/releases/download/v{v}/{name}","digest":"{digest}"}}
+            ]}}"#,
+            d = "0".repeat(64)
+        )
+    }
+
+    #[test]
+    fn the_platform_asset_is_picked_and_needs_a_digest() {
+        if asset_name("1").is_none() {
+            return;
+        }
+        let digest = format!("sha256:{}", "AB".repeat(32));
+        let r = parse_latest(&release_json(&digest)).expect("a release");
+        assert_eq!(r.version, "9.9.9");
+        assert_eq!(Some(r.asset.clone()), asset_name("9.9.9"));
+        assert_eq!(r.sha256, "ab".repeat(32));
+        assert!(parse_latest(&release_json("")).is_none(), "no digest, no install");
+        assert!(parse_latest(&release_json("sha256:1234")).is_none());
+    }
+
+    #[test]
+    fn a_prerelease_is_not_offered() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let json = release_json(&digest).replace(r#""prerelease":false"#, r#""prerelease":true"#);
+        assert!(parse_latest(&json).is_none());
+    }
+
+    #[test]
+    fn responses_parse_with_length_chunks_and_redirects() {
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"hello"[..]));
+        let r = parse_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=1\r\n world\r\n0\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(r.body, b"hello world");
+        let r = parse_response(b"HTTP/1.1 302 Found\r\nLocation: https://cdn.example/a\r\n\r\n").unwrap();
+        assert_eq!((r.status, r.location.as_deref()), (302, Some("https://cdn.example/a")));
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
+    }
+
+    #[test]
+    fn only_plain_https_urls_are_followed() {
+        assert_eq!(
+            split_url("https://api.github.com/repos/x"),
+            Some(("api.github.com".into(), "/repos/x".into()))
+        );
+        assert!(split_url("http://github.com/").is_none());
+        assert!(split_url("https://user@evil/").is_none());
+        assert!(split_url("https://host:8443/").is_none());
+    }
+
+    #[test]
+    fn the_digest_is_hex_sha256() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

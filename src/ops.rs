@@ -76,8 +76,8 @@ impl Cap {
             Cap::ClientPatch => "Разблокировка входа",
             Cap::Watchdog => "Автопатч",
             Cap::Dns if cfg!(target_os = "windows") => "Перехват DNS",
-            Cap::Dns => "Подмена адресов",
-            Cap::LocalProxy => "Локальный прокси",
+            Cap::Dns => "Через DNS-сервис",
+            Cap::LocalProxy => "Через службу обхода",
             Cap::OwnProxy => "Свой HTTP-прокси",
             Cap::GroupProxy => "Прокси из группы",
             Cap::DnsRotation => "Ротация DNS",
@@ -259,10 +259,16 @@ impl Status {
 /// proxy variable may name it (I53) â€” the worker runs these in order, so DNS
 /// finishes first. OFF: the variable comes off *before* the listener it names
 /// goes away, or a sign-in that lands in between dials a dead port (G31).
-pub fn bypass_order(on: bool, _group_configured: bool) -> Vec<Cap> {
+pub fn bypass_order(on: bool, with_dns: bool) -> Vec<Cap> {
     if on {
         // The user's own proxy is theirs to switch on: it needs an address.
-        vec![Cap::Dns, Cap::LocalProxy]
+        // On macOS DNS is the substitution route, wanted only when something
+        // can substitute (`substitution_useful`).
+        if with_dns {
+            vec![Cap::Dns, Cap::LocalProxy]
+        } else {
+            vec![Cap::LocalProxy]
+        }
     } else {
         vec![Cap::LocalProxy, Cap::OwnProxy, Cap::Dns]
     }
@@ -292,6 +298,9 @@ pub enum Event {
 pub enum Cmd {
     /// The main controls are ready; apply the saved auto-patch preference.
     Started,
+    /// This copy was just installed by the updater over `previous`: bring the
+    /// service onto it and remove the old copy.
+    AfterUpdate(Option<std::path::PathBuf>),
     /// Persist the user's UI theme preference.
     SetTheme(crate::settings::ThemeMode),
     /// Ask the system again where the client's traffic leaves.
@@ -480,6 +489,27 @@ fn run_worker(
                     ctx.settings.save();
                 }
             }
+            Cmd::AfterUpdate(previous) => {
+                ctx.busy(Some("Обновление службы"));
+                match background::refresh_after_update() {
+                    Ok(()) => ctx.log(
+                        Level::Ok,
+                        format!("Обновлено до версии {}.", crate::update::current_version()),
+                    ),
+                    Err(e) => ctx.log(
+                        Level::Warn,
+                        format!("Приложение обновлено, служба — нет: {e}"),
+                    ),
+                }
+                if let Some(old) = previous {
+                    // Waits for the old copy to exit; off the queue.
+                    let _ = std::thread::Builder::new()
+                        .name("remove-previous".into())
+                        .spawn(move || crate::update::remove_previous(&old));
+                }
+                push_status(&mut ctx, Scan::System);
+                ctx.busy(None);
+            }
             Cmd::Started => {
                 // Refresh after applying the saved startup preference.
                 if auto_patch_found(&mut ctx) {
@@ -602,7 +632,16 @@ fn run_worker(
             Cmd::SetCustomDns(text) => {
                 set_custom_dns(&mut ctx, &text);
                 ctx.settings.save();
-                push_status(&mut ctx, Scan::Settings);
+                // macOS: the user's own DNS is used through the substitution
+                // route, so it follows the field while the bypass is on.
+                let wanted = substitution_useful(ctx.settings.third_party, &ctx.settings.custom_dns);
+                if cfg!(target_os = "macos") && ctx.settings.local_proxy && wanted != ctx.settings.dns {
+                    apply(&mut ctx, Cap::Dns, wanted);
+                    ctx.settings.save();
+                    push_status(&mut ctx, Scan::System);
+                } else {
+                    push_status(&mut ctx, Scan::Settings);
+                }
             }
             Cmd::EnableAll => {
                 ctx.busy(Some("Включаю"));
@@ -1041,8 +1080,8 @@ fn vpn_change_line(now: VpnSeen) -> Option<&'static str> {
         ),
         VpnSeen::NotCarryingClient => Some("Трафик Antigravity идёт мимо VPN — обход применяется."),
         VpnSeen::ViaLocalProxy => Some(
-            "Antigravity ходит через локальный прокси — до серверов Google \
-             соединение открывает служба обхода, а не он сам.",
+            "Antigravity ходит через службу обхода — до серверов Google соединение \
+             открывает она, через ваш VPN или свой прокси.",
         ),
         VpnSeen::PartlyCarryingClient => {
             Some("Часть трафика Antigravity пошла через VPN, часть идёт мимо.")
@@ -1362,7 +1401,11 @@ fn apply(ctx: &mut Ctx, cap: Cap, on: bool) {
                 // DNS substitution has no independent system resolver on macOS.
                 ctx.settings.dns = false;
             }
-            if on {
+            if on && cfg!(target_os = "macos") {
+                // The proxy lives in the service, and with substitution off
+                // nothing else starts it.
+                ensure_route_carrier(ctx)
+            } else if on {
                 enable_local_proxy(ctx)
             } else {
                 disable_local_proxy(ctx)
@@ -1417,6 +1460,12 @@ fn apply(ctx: &mut Ctx, cap: Cap, on: bool) {
             ctx.settings.third_party = on;
             ctx.settings.save();
             reapply_dns_rules(ctx);
+            // On macOS the substitution route is what a third-party service is
+            // used through: it follows this switch unless the user's own DNS
+            // keeps it wanted.
+            if cfg!(target_os = "macos") && ctx.settings.custom_dns.trim().is_empty() {
+                apply(ctx, Cap::Dns, on);
+            }
             ctx.log(
                 Level::Ok,
                 if on {
@@ -1436,6 +1485,14 @@ fn apply(ctx: &mut Ctx, cap: Cap, on: bool) {
 /// is holding a file), then the relay (I5 - the rules name it), the proxy
 /// variable only once something answers on its port (I53), and auto-patch last,
 /// because it runs out of the relay's install directory.
+/// Whether the DNS switch belongs in «on» for this machine. Always on Windows,
+/// where it is the interception. On macOS it is the route through a
+/// substituted address, and only a third-party service or the user's own DNS
+/// can substitute.
+pub fn substitution_useful(third_party: bool, custom_dns: &str) -> bool {
+    !cfg!(target_os = "macos") || third_party || !custom_dns.trim().is_empty()
+}
+
 fn enable_all(ctx: &mut Ctx) {
     let admin = is_admin() || !cfg!(target_os = "windows");
     // "Everything" includes the patch on installs that do not exist yet.
@@ -1461,7 +1518,13 @@ fn enable_all(ctx: &mut Ctx) {
             );
             return;
         }
-        apply(ctx, Cap::Dns, true);
+        if substitution_useful(ctx.settings.third_party, &ctx.settings.custom_dns) {
+            apply(ctx, Cap::Dns, true);
+        } else {
+            // macOS without anything to substitute: the service alone, for the
+            // local proxy to live in.
+            ensure_route_carrier(ctx);
+        }
     }
     // A proxy the user set up themselves stays theirs (G33): `enable_local_proxy`
     // says so and leaves ours off, which also keeps the loopback door shut.
@@ -1913,7 +1976,7 @@ fn enable_dns(ctx: &mut Ctx) {
     }
 
     #[cfg(target_os = "macos")]
-    ctx.log(Level::Ok, "Подмена адресов работает внутри локального прокси; системный DNS не меняется.");
+    ctx.log(Level::Ok, "DNS-сервис используется внутри службы обхода; системный DNS не меняется.");
 
     // Both of these were taken down *by* `disable_dns` rather than by the user,
     // so they come back with it. Anything the user switched off themselves stays
@@ -1949,7 +2012,7 @@ fn disable_dns(ctx: &mut Ctx) {
     #[cfg(not(target_os = "macos"))]
     ctx.log(Level::Ok, "Правила DNS сняты.");
     #[cfg(target_os = "macos")]
-    ctx.log(Level::Ok, "Подмена адресов выключена.");
+    ctx.log(Level::Ok, "DNS-сервис выключен.");
     if keep_relay {
         ctx.log(
             Level::Info,
@@ -2192,7 +2255,7 @@ fn reapply_dns_rules(ctx: &mut Ctx) -> bool {
 // --- local proxy -----------------------------------------------------------
 
 fn enable_local_proxy(ctx: &mut Ctx) {
-    ctx.log(Level::Step, "Локальный прокси");
+    ctx.log(Level::Step, Cap::LocalProxy.title());
     let url = proxy::proxy_url();
 
     // 1. The user-wide pair that builds up to 2.11.0_4 wrote. It goes first:
@@ -2257,7 +2320,7 @@ fn enable_local_proxy(ctx: &mut Ctx) {
     let Some(port) = proxy::wait_for_our_listener(Duration::from_secs(3)) else {
         ctx.log(
             Level::Err,
-            "Локальный прокси не отвечает — сначала включите «Обход ошибки 400».",
+            "Служба обхода не отвечает — сначала включите «Обход ошибки 400».",
         );
         return;
     };

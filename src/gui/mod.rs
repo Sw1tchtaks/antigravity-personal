@@ -85,6 +85,8 @@ pub struct App {
     theme: crate::settings::ThemeMode,
     /// The monitor scale, to put the size limits back after a move (`scale`).
     scale: scale::ScaleWatch,
+    /// A newer release, once GitHub has been asked, and its install.
+    updater: update::Updater,
 }
 
 impl App {
@@ -131,6 +133,11 @@ impl App {
         theme::set_preference(&cc.egui_ctx, settings.theme);
         let screen = Screen::Main;
         worker.send(Cmd::Started);
+        if std::env::args().any(|a| a == update::AFTER_UPDATE_FLAG) {
+            worker.send(Cmd::AfterUpdate(update::previous_copy()));
+        }
+        let update_ctx = cc.egui_ctx.clone();
+        let updater = update::Updater::start(Box::new(move || update_ctx.request_repaint()));
         Self {
             screen,
             worker,
@@ -155,6 +162,7 @@ impl App {
             frames: 0,
             scale: scale::ScaleWatch::default(),
             theme: settings.theme,
+            updater,
         }
     }
 
@@ -227,6 +235,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.keep_size_across_monitors(ui.ctx());
+        // The updated copy is starting: this one gives way.
+        if self.updater.phase() == update::Phase::Done {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // By the third pass two frames have been presented, which is where a
         // renderer that was going to fail at the swap chain has failed. egui
         // would otherwise sleep after the first one, so it is asked for more.
@@ -345,8 +357,10 @@ fn without_source_location(msg: &str) -> &str {
         .unwrap_or(msg)
 }
 
+/// The window's name. The version is shown at the bottom of the navigation
+/// instead (owner, 2026-12-05), where the update offer appears beside it.
 fn title() -> String {
-    format!("Antigravity Personal {}", update::current_version())
+    "Antigravity Personal".to_string()
 }
 
 #[cfg(test)]

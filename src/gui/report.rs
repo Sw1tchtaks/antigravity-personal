@@ -173,7 +173,7 @@ fn status_part(out: &mut String, s: &Status) {
     let _ = writeln!(out, "Разблокировка входа: {}", onoff(&s.client_patch));
     let _ = writeln!(out, "Автопатч: {}", onoff(&s.watchdog));
     let _ = writeln!(out, "{}: {}", crate::ops::Cap::Dns.title(), onoff(&s.dns));
-    let _ = writeln!(out, "Локальный прокси: {}", onoff(&s.local_proxy));
+    let _ = writeln!(out, "{}: {}", crate::ops::Cap::LocalProxy.title(), onoff(&s.local_proxy));
     let _ = writeln!(out, "Свой прокси: {}", onoff(&s.own_proxy));
     let _ = writeln!(
         out,

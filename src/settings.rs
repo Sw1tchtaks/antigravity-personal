@@ -181,7 +181,11 @@ impl Default for Settings {
             own_proxy_at: 0,
             patch_declined: false,
             decline_unrecorded: false,
-            dns: true,
+            // On macOS the switch is only the route through a substituted
+            // address, which nothing provides without third-party services
+            // (owner, 2026-12-05: «подмену адресов убери на маке из по
+            // умолчанию»). On Windows it carries the interception itself.
+            dns: !cfg!(target_os = "macos"),
             local_proxy: true,
             group_proxy: false,
             debug_route: String::new(),
@@ -544,7 +548,8 @@ mod tests {
         // Nothing has been written in a test process, so this exercises the
         // "first run" path that every new user takes.
         let s = Settings::default();
-        assert!(s.dns && s.local_proxy && s.auto_patch);
+        assert!(s.local_proxy && s.auto_patch);
+        assert_eq!(s.dns, !cfg!(target_os = "macos"));
         assert!(!s.group_proxy_wanted());
         assert!(s.rotate_providers, "the pool races by default");
         assert!(!s.third_party, "no third-party unblock service by default");

@@ -591,6 +591,19 @@ mod windows_impl {
             assert_ne!(log.parent(), Some(install_dir().as_path()));
         }
     }
+
+    /// After an in-place update: the service and auto-patch onto this build.
+    /// Needs an administrator, like every service change here; without one the
+    /// window's «Служба обхода устарела» card offers the repair.
+    pub fn refresh_after_update() -> Result<(), String> {
+        if is_enabled() {
+            ensure_running()?;
+        }
+        if is_watchdog_enabled() {
+            enable_watchdog()?;
+        }
+        Ok(())
+    }
 }
 
 // Linux: phase 2 is the **proxy route**, not the DNS relay. This runs the local
@@ -960,6 +973,29 @@ mod unix_impl {
         if !is_watchdog_enabled() {
             let _ = fs::remove_file(installed_exe());
             let _ = fs::remove_dir(install_dir());
+        }
+        Ok(())
+    }
+
+    /// After an in-place update: the service and auto-patch onto this build.
+    /// The copy is replaced by `ensure_running`; the watchdog agent runs that
+    /// same file, so it is restarted to leave the old one.
+    #[cfg(target_os = "macos")]
+    pub fn refresh_after_update() -> Result<(), String> {
+        if is_enabled() {
+            ensure_running()?;
+        }
+        if is_watchdog_enabled() {
+            enable_watchdog()?;
+            crate::macos::agent_restart(WATCHDOG_LABEL);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn refresh_after_update() -> Result<(), String> {
+        if is_enabled() {
+            ensure_running()?;
         }
         Ok(())
     }
