@@ -589,14 +589,17 @@ mod tests {
         let agy = inst.join("agy.exe");
         // Stand-in for a Language Server an update reverted to the gated name.
         fs::write(&agy, b"header..ineligible..tail").unwrap();
-        // On macOS the temp dir is under the `/var` -> `/private/var` symlink,
-        // and `binary_targets` resolves symlinks.
-        let agy = fs::canonicalize(&agy).unwrap_or(agy);
+        // The same file can be spelt two ways: on macOS the temp dir is under
+        // the `/var` -> `/private/var` symlink, and on a GitHub Windows runner
+        // it is the 8.3 short form `RUNNER~1` while `canonicalize` gives the
+        // long `\\?\C:\Users\runneradmin`. Compare resolved paths on both sides.
+        let resolved = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let agy = resolved(&agy);
 
         // `binary_targets` finds it.
         let found = targets(&inst);
         assert!(
-            found.contains(&agy),
+            found.iter().any(|p| resolved(p) == agy),
             "agy.exe must be a target: {:?}",
             found
         );
