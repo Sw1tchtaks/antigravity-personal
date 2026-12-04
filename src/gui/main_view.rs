@@ -190,13 +190,14 @@ fn navigation(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        version_corner(app, ui);
+        // One block pinned to the bottom, read top-down inside.
+        ui.vertical(|ui| version_corner(app, ui));
     });
 }
 
 /// The bottom of the navigation, just above «Служба запущена»: this build's
-/// version, and a newer one's offer when GitHub has it. Drawn bottom-up, so the
-/// version line comes first.
+/// version, then a newer one's offer when GitHub has it, or the button to ask
+/// GitHub now.
 fn version_corner(app: &mut App, ui: &mut egui::Ui) {
     use crate::update::Phase;
     let colors = theme::palette(ui);
@@ -205,8 +206,33 @@ fn version_corner(app: &mut App, ui: &mut egui::Ui) {
         format!("Версия {}", crate::update::current_version()),
         colors.muted,
     ));
+    let check_button = |app: &mut App, ui: &mut egui::Ui| {
+        ui.add_space(2.0);
+        if widgets::command(ui, widgets::REFRESH, "Проверить обновления", false, !app.is_busy())
+            .on_hover_text("Спросит у GitHub, есть ли версия новее.")
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            app.updater.check_now(Box::new(move || ctx.request_repaint()));
+        }
+    };
     match app.updater.phase() {
-        Phase::Idle | Phase::Done => {}
+        Phase::Done => {}
+        Phase::Idle => check_button(app, ui),
+        Phase::Checking => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(small("Проверяю…".into(), colors.muted));
+            });
+        }
+        Phase::Latest => {
+            ui.label(small("Это последняя версия".into(), colors.muted));
+            check_button(app, ui);
+        }
+        Phase::CheckFailed(why) => {
+            ui.add(egui::Label::new(small(format!("Не проверилось: {why}"), colors.warn)).wrap());
+            check_button(app, ui);
+        }
         Phase::Available(release) => {
             ui.add_space(2.0);
             let label = format!("Обновить до {}", release.version);

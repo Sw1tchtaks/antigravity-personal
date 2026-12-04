@@ -60,6 +60,20 @@ pub enum Phase {
     /// The new copy is started; this one is to close.
     Done,
     Failed(Release, String),
+    /// Asked by hand; the answer is on its way.
+    Checking,
+    /// Asked by hand: this is the newest release.
+    Latest,
+    /// Asked by hand, and GitHub did not answer.
+    CheckFailed(String),
+}
+
+impl Phase {
+    /// Whether a check's answer may take this phase's place: never in the
+    /// middle of an install or after one.
+    fn replaceable(&self) -> bool {
+        !matches!(self, Phase::Installing(_) | Phase::Done)
+    }
 }
 
 /// The asset of `version` built for this platform, by the release workflow's
@@ -167,10 +181,9 @@ impl Updater {
                             // Never interrupt an install, and never re-offer what
                             // already failed until a newer one appears.
                             let replace = match &*p {
-                                Phase::Idle => true,
                                 Phase::Available(r) => r != &release,
                                 Phase::Failed(r, _) => r.version != release.version,
-                                Phase::Installing(_) | Phase::Done => false,
+                                other => other.replaceable(),
                             };
                             if replace {
                                 *p = Phase::Available(release);
@@ -186,6 +199,30 @@ impl Updater {
 
     pub fn phase(&self) -> Phase {
         self.phase.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Checks right now, on a thread; the phase says what it found.
+    pub fn check_now(&self, repaint: Box<dyn Fn() + Send>) {
+        match self.phase.lock() {
+            Ok(mut p) if p.replaceable() && !matches!(*p, Phase::Checking) => *p = Phase::Checking,
+            _ => return,
+        }
+        let shared = self.phase.clone();
+        let _ = std::thread::Builder::new()
+            .name("update-check-now".into())
+            .spawn(move || {
+                let next = match check() {
+                    Ok(Some(release)) => Phase::Available(release),
+                    Ok(None) => Phase::Latest,
+                    Err(e) => Phase::CheckFailed(e),
+                };
+                if let Ok(mut p) = shared.lock() {
+                    if matches!(*p, Phase::Checking) {
+                        *p = next;
+                    }
+                }
+                repaint();
+            });
     }
 
     /// Installs `release` on a thread of its own; the phase says how it went.
