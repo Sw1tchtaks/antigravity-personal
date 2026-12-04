@@ -1,6 +1,6 @@
 # Antigravity Personal — macOS и Windows
 
-Локальный вариант Antigravity Personal 2.35.3 для macOS 13+ на Apple Silicon.
+Локальный вариант Antigravity Personal 2.35.4 для macOS 13+ на Apple Silicon.
 Управление открывается сразу, без активации. Из рабочего интерфейса удалены
 Telegram, донаты и обновления оригинала. Удалены клиент прокси автора,
 Telegram-коды и сбор идентификатора компьютера для их проверки.
@@ -17,7 +17,7 @@ Telegram-коды и сбор идентификатора компьютера 
 Новый релиз выпускается тегом с версией из `Cargo.toml`:
 
 ```sh
-git tag v2.35.3 && git push origin v2.35.3
+git tag v2.35.4 && git push origin v2.35.4
 ```
 
 GitHub Actions сам прогонит тесты, соберёт обе версии и опубликует релиз.
@@ -42,7 +42,7 @@ bash macos/build.command
 ```
 
 Первая сборка скачает библиотеки и может занять несколько минут.
-Результат: **run/Antigravity-Personal-2.35.3-macos-arm64/Antigravity Personal.app**
+Результат: **run/Antigravity-Personal-2.35.4-macos-arm64/Antigravity Personal.app**
 и архив `.tar.gz` рядом. Если папка исходников называется `source`,
 результат окажется в соседнем `run`. Выходную папку можно задать переменной
 `AG_PERSONAL_OUT`. Приложение и его бинарник получают локальную ad-hoc подпись;

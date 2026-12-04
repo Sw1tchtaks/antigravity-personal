@@ -23,35 +23,38 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+// Black and white, no blue (asked 2026-12-05): the accent is the text colour
+// itself, and only the status colours (ok / warn / bad) keep a hue, because
+// they carry meaning.
 const LIGHT: Palette = Palette {
-    bg: rgb(0xfbfcfe),
-    chrome: rgb(0xeef1f5),
-    card: rgb(0xf0f4f8),
+    bg: rgb(0xfcfcfc),
+    chrome: rgb(0xf0f0f0),
+    card: rgb(0xf4f4f4),
     sunken: rgb(0xffffff),
-    line: rgb(0xdce2ea),
-    text: rgb(0x242a35),
-    muted: rgb(0x586474),
-    accent: rgb(0x245d98),
-    accent_text: rgb(0x145ca1),
+    line: rgb(0xdedede),
+    text: rgb(0x1a1a1a),
+    muted: rgb(0x5e5e5e),
+    accent: rgb(0x111111),
+    accent_text: rgb(0x111111),
     on_accent: rgb(0xffffff),
-    soft: rgb(0xe1eefb),
+    soft: rgb(0xe6e6e6),
     ok: rgb(0x257346),
     warn: rgb(0x875018),
     bad: rgb(0xa22b34),
 };
 
 const DARK: Palette = Palette {
-    bg: rgb(0x24272f),
-    chrome: rgb(0x1e2129),
-    card: rgb(0x2d323d),
-    sunken: rgb(0x222630),
-    line: rgb(0x3c424e),
-    text: rgb(0xf0f3fa),
-    muted: rgb(0xb1bdce),
-    accent: rgb(0xa8d4ff),
-    accent_text: rgb(0x9cd0ff),
-    on_accent: rgb(0x102842),
-    soft: rgb(0x273c51),
+    bg: rgb(0x1f1f1f),
+    chrome: rgb(0x181818),
+    card: rgb(0x2a2a2a),
+    sunken: rgb(0x1c1c1c),
+    line: rgb(0x3d3d3d),
+    text: rgb(0xf2f2f2),
+    muted: rgb(0xb0b0b0),
+    accent: rgb(0xf2f2f2),
+    accent_text: rgb(0xffffff),
+    on_accent: rgb(0x111111),
+    soft: rgb(0x3a3a3a),
     ok: rgb(0xa6dfb1),
     warn: rgb(0xf5c48c),
     bad: rgb(0xffaaa9),
@@ -163,6 +166,8 @@ pub fn apply(ctx: &egui::Context) {
         }
         visuals.selection.bg_fill = colors.soft;
         visuals.selection.stroke = Stroke::new(1.0, colors.accent);
+        // egui's own cursor is blue; keep it in the palette.
+        visuals.text_cursor.stroke = Stroke::new(2.0, colors.text);
         ctx.set_visuals_of(theme, visuals);
     }
     ctx.set_theme(egui::ThemePreference::System);
