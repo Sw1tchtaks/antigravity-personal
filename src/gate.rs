@@ -75,6 +75,11 @@ pub struct Report {
     /// code, empty until measured).
     pub tunnel: bool,
     pub vpn_exit: String,
+    /// The relay has just started and has not looked for a VPN yet: `tunnel`
+    /// and the routes' `usable` say nothing about one. Field report
+    /// 2026-12-05: right after an update the window said «Нужен VPN или свой
+    /// прокси» for the seconds before the first check.
+    pub starting: bool,
     /// At least one open gate connection uses a VPN source interface.
     pub vpn_traffic: bool,
     /// The route table, best first, for the report the window copies out.
@@ -187,9 +192,9 @@ impl Report {
     ///
     /// `at` moves every warm pass and changes nothing on screen, so comparing it
     /// would wake the UI every fifteen seconds to redraw the same words.
-    /// The route table rows are left out on purpose: their ages move every
-    /// pass, and nothing on screen shows them - only the copied report does, and
-    /// that reads the file fresh when the button is pressed.
+    /// The route table rows are left out on purpose, all but whether each is
+    /// usable: their ages move every pass, and only the copied report shows
+    /// them - which reads the file fresh when the button is pressed.
     fn same_state_as(&self, other: &Report) -> bool {
         self.route == other.route
             && self.forced_until == other.forced_until
@@ -198,6 +203,9 @@ impl Report {
             && self.last_ok == other.last_ok
             && self.loopback == other.loopback
             && self.tunnel == other.tunnel
+            && self.starting == other.starting
+            // Which rows are usable is on screen («Нужен VPN или свой прокси»).
+            && self.routes.iter().map(|r| r.usable).eq(other.routes.iter().map(|r| r.usable))
             && self.vpn_exit == other.vpn_exit
             && self.vpn_traffic == other.vpn_traffic
             && self.blockers == other.blockers
@@ -287,6 +295,7 @@ pub struct Now<'a> {
     pub tunnel: bool,
     pub vpn_exit: &'a str,
     pub routes: Vec<crate::routes::Row>,
+    pub starting: bool,
 }
 
 /// Called once per warm pass with what the relay is doing now.
@@ -300,6 +309,7 @@ pub fn publish(now: Now<'_>) {
         r.loopback = now.loopback;
         r.tunnel = now.tunnel;
         r.vpn_exit = now.vpn_exit.to_string();
+        r.starting = now.starting;
         #[cfg(not(target_os = "windows"))]
         {
             r.vpn_traffic = crate::netif::sources_use_vpn(&crate::routes::open_upstream_sources());

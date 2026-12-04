@@ -254,6 +254,7 @@ impl Facts {
             no_route: relay
                 .filter(|r| {
                     !s.third_party.is_on()
+                        && !r.starting
                         && !r.routes.is_empty()
                         && !r.routes.iter().any(|row| row.usable)
                 })

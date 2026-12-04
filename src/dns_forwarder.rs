@@ -551,6 +551,23 @@ fn network_fingerprint(isp: u32, best: Option<u32>, tunnel: bool) -> u64 {
     1 + ((isp as u64) << 33) + ((best.unwrap_or(0) as u64) << 1) + tunnel as u64
 }
 
+/// One record of what the relay is doing, for the window (`gate`).
+/// `starting`: written before the first look for a VPN, so what it says
+/// about one means nothing yet.
+fn publish_state(starting: bool) {
+    let exit_country = vpn_exit_country();
+    gate::publish(gate::Now {
+        route: routes::leader().map(|k| k.label()),
+        forced_for: resolvers::substitution_forced_for(),
+        stood_down: resolvers::tunnel_carries_client(),
+        loopback: loopback::active(),
+        tunnel: proxy::vpn_present(),
+        vpn_exit: &exit_country,
+        routes: routes::rows(|k| proxy::route_usable(k, ROUTE_PROBE_HOST)),
+        starting,
+    });
+}
+
 fn warm_forever() {
     let mut since_upstream = PROBE_HEALTHY_EVERY;
     let mut since_exits = PROBE_HEALTHY_EVERY;
@@ -558,6 +575,7 @@ fn warm_forever() {
     let mut since_vpn = VPN_CHECK_EVERY;
     let mut since_exit_check = Duration::ZERO;
     let mut last_best: Option<u32> = None;
+    let mut first_pass = true;
     loop {
         // One small record per pass, for a window that is another process and
         // can otherwise only read the log meant for a person (P29). **First** in
@@ -567,16 +585,7 @@ fn warm_forever() {
         // - which is exactly when a user has just switched the bypass on and is
         // watching the window. The leader is the one the last pass settled on,
         // which is the one in force right now.
-        let exit_country = vpn_exit_country();
-        gate::publish(gate::Now {
-            route: routes::leader().map(|k| k.label()),
-            forced_for: resolvers::substitution_forced_for(),
-            stood_down: resolvers::tunnel_carries_client(),
-            loopback: loopback::active(),
-            tunnel: proxy::vpn_present(),
-            vpn_exit: &exit_country,
-            routes: routes::rows(|k| proxy::route_usable(k, ROUTE_PROBE_HOST)),
-        });
+        publish_state(first_pass);
         // One syscall, every pass: where the default route goes now. A change
         // is a VPN coming up or going down, or a different network - worth the
         // full scan right away rather than on the four-minute clock.
@@ -676,6 +685,13 @@ fn warm_forever() {
             if let Ok(mut c) = VPN_EXIT_COUNTRY.lock() {
                 c.clear();
             }
+        }
+        // The first record went out before anything above had looked for a
+        // VPN, marked as such; this one says what was found, so the window
+        // does not spend a whole pass saying there is no VPN.
+        if first_pass {
+            first_pass = false;
+            publish_state(false);
         }
         if proxy::vpn_present() && since_exit_check >= VPN_EXIT_EVERY {
             measure_vpn_exit();
