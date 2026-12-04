@@ -649,6 +649,7 @@ impl App {
         rows.push(Row::Advanced);
         if self.advanced {
             rows.push(Row::Cap(Cap::Dns));
+            rows.push(Row::Cap(Cap::ThirdParty));
             let providers = self.status.as_ref().map_or(0, |s| s.providers.len());
             rows.extend((0..providers).map(Row::Provider));
             if providers > 0 {

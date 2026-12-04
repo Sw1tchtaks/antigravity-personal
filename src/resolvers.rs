@@ -1302,6 +1302,14 @@ pub fn ordered_provider_names() -> Vec<&'static str> {
     in_user_order().into_iter().map(|p| p.name).collect()
 }
 
+/// How an answer from the reference resolvers is named when the pool is empty.
+pub const GENUINE_SOURCE: &str = "публичный DNS";
+
+/// Whether no provider may be asked at all.
+pub fn pool_is_empty() -> bool {
+    PROVIDERS.iter().all(|p| provider_disabled(p.name))
+}
+
 /// Switched off by name in the window.
 fn denied(name: &str) -> bool {
     crate::settings::disabled_providers_cached()
@@ -1311,6 +1319,11 @@ fn denied(name: &str) -> bool {
 
 fn provider_disabled(name: &str) -> bool {
     if denied(name) {
+        return true;
+    }
+    // Every built-in provider is a third-party unblock service; only the
+    // user's own server is not. Off by default (`Settings::third_party`).
+    if name != CUSTOM_NAME && !crate::settings::third_party_allowed() {
         return true;
     }
     // The user's slot with nothing in it: there is no server to ask, and with
@@ -1539,6 +1552,20 @@ fn resolve_through_tunnel(
     query: &[u8],
     from_client: bool,
 ) -> Option<(Vec<u8>, &'static str, Verdict)> {
+    resolve_genuine(query, from_client, "VPN")
+}
+
+/// Google's own answer from the reference resolvers, labelled `source`.
+///
+/// What a pool with nobody in it answers: without third-party services and
+/// without a server of the user's own there is nothing to substitute, and the
+/// gate hosts are reached through the VPN or the user's proxy instead - which
+/// need the genuine address, not silence.
+fn resolve_genuine(
+    query: &[u8],
+    from_client: bool,
+    source: &'static str,
+) -> Option<(Vec<u8>, &'static str, Verdict)> {
     for server in REFERENCE_V4 {
         let Ok(ip) = server.parse::<Ipv4Addr>() else {
             continue;
@@ -1550,8 +1577,8 @@ fn resolve_through_tunnel(
         };
         if let Ok(reply) = dns_client::query_raw_via(query, ip, 0, budget) {
             let reply = dns_client::cap_ttl(&reply, PASSTHROUGH_TTL).unwrap_or(reply);
-            remember_answer(query, &reply, "VPN", Verdict::Passthrough, from_client);
-            return Some((reply, "VPN", Verdict::Passthrough));
+            remember_answer(query, &reply, source, Verdict::Passthrough, from_client);
+            return Some((reply, source, Verdict::Passthrough));
         }
     }
     None
@@ -1655,6 +1682,12 @@ fn resolve_upstream(
         }
         // The tunnel's resolver is not answering either; fall through rather
         // than hand the client nothing.
+    }
+
+    // No provider may be asked: third parties are off and the user has no
+    // server of their own in the slot.
+    if pool_is_empty() {
+        return resolve_genuine(query, from_client, GENUINE_SOURCE);
     }
 
     // Anything that is not an address lookup cannot be classified, so it goes

@@ -56,6 +56,8 @@ pub enum Cap {
     GroupProxy,
     /// Whether the DNS pool rotates, or only its first enabled member answers.
     DnsRotation,
+    /// Whether third-party unblock services may be used (`Settings::third_party`).
+    ThirdParty,
     // `VpnDetect` is gone (D25): the layer no longer stands down for a tunnel,
     // so there is nothing left for that switch to decide. `settings.vpn_detect`
     // stays in the file so an older build reading it still finds the field.
@@ -78,6 +80,7 @@ impl Cap {
             Cap::OwnProxy => "Свой HTTP-прокси",
             Cap::GroupProxy => "Прокси из группы",
             Cap::DnsRotation => "Ротация DNS-серверов",
+            Cap::ThirdParty => "Сторонние сервисы разблокировки",
         }
     }
 }
@@ -199,6 +202,7 @@ pub struct Status {
     pub own_proxy_configured: bool,
     pub group_proxy_configured: bool,
     pub dns_rotation: State,
+    pub third_party: State,
     /// What the last measurement saw. `None` means it has not been taken yet;
     /// taking it spawns PowerShell, so it is not done on every refresh.
     pub vpn: Option<VpnSeen>,
@@ -235,6 +239,7 @@ impl Status {
             Cap::OwnProxy => &self.own_proxy,
             Cap::GroupProxy => &self.group_proxy,
             Cap::DnsRotation => &self.dns_rotation,
+            Cap::ThirdParty => &self.third_party,
         }
     }
 
@@ -661,8 +666,9 @@ fn run_worker(
             Cmd::SetProvider(name, on) => {
                 ctx.settings.set_provider_enabled(&name, on);
                 // Never let the last one go: an empty pool is a dead DNS layer
-                // that still draws as installed.
-                if all_providers_disabled(&ctx.settings) {
+                // that still draws as installed. Without third parties an
+                // empty pool is the design: genuine answers, VPN or own proxy.
+                if ctx.settings.third_party && all_providers_disabled(&ctx.settings) {
                     ctx.settings.set_provider_enabled(&name, true);
                     ctx.log(
                         Level::Warn,
@@ -737,7 +743,12 @@ fn startup_housekeeping(ctx: &mut Ctx) {
 /// Whether the provider can be asked at all: everything can, except the user's
 /// own slot while it is empty.
 fn provider_available(s: &Settings, name: &str) -> bool {
-    name != crate::resolvers::CUSTOM_NAME || !s.custom_dns.trim().is_empty()
+    if name == crate::resolvers::CUSTOM_NAME {
+        !s.custom_dns.trim().is_empty()
+    } else {
+        // Every built-in provider is a third-party service.
+        s.third_party
+    }
 }
 
 /// What the window draws: switched on **and** there is something to ask.
@@ -776,7 +787,12 @@ fn scan_after(cap: Cap) -> Scan {
         // The one action that changes what is *inside* the binaries, so the one
         // that has to pay for re-reading them.
         Cap::ClientPatch => Scan::Deep,
-        Cap::Watchdog | Cap::Dns | Cap::LocalProxy | Cap::OwnProxy | Cap::DnsRotation => {
+        Cap::Watchdog
+        | Cap::Dns
+        | Cap::LocalProxy
+        | Cap::OwnProxy
+        | Cap::DnsRotation
+        | Cap::ThirdParty => {
             Scan::System
         }
         Cap::GroupProxy => Scan::Settings,
@@ -863,6 +879,7 @@ impl Status {
         self.group_proxy_configured = s.group_proxy_configured();
         self.group_proxy = State::Blocked("Маршрут автора удалён из личной сборки.".into());
         self.custom_dns_text = s.custom_dns.clone();
+        self.third_party = if s.third_party { State::On } else { State::Off };
         self.dns_rotation = if s.rotate_providers {
             State::On
         } else {
@@ -963,6 +980,7 @@ fn read_status(ctx: &mut Ctx, deep: bool) -> Status {
         group_proxy_configured: false,
         vpn: ctx.vpn,
         dns_rotation: State::Off,
+        third_party: State::Off,
         relay_outdated,
         relay_running: dns_probe.1,
         rules: dns_probe.0,
@@ -1376,6 +1394,19 @@ fn apply(ctx: &mut Ctx, cap: Cap, on: bool) {
         }
         (Cap::GroupProxy, _) => {
             ctx.settings.group_proxy = false;
+        }
+        (Cap::ThirdParty, on) => {
+            ctx.settings.third_party = on;
+            ctx.settings.save();
+            reapply_dns_rules(ctx);
+            ctx.log(
+                Level::Ok,
+                if on {
+                    "Сторонние сервисы разблокировки разрешены — DNS-AI снова в списке."
+                } else {
+                    "Сторонние сервисы выключены — до Google только через ваш VPN или свой прокси."
+                },
+            );
         }
     }
 }
@@ -2416,6 +2447,9 @@ mod tests {
         assert!(names.len() >= 2, "the test needs a pool to narrow");
 
         let mut s = Settings::default();
+        // By default no third-party provider answers at all.
+        assert_eq!(first_enabled_provider(&s), None);
+        s.third_party = true;
         assert_eq!(first_enabled_provider(&s), Some(names[0]));
 
         // Turning the head off must move the choice down the list, not leave it
@@ -2586,6 +2620,7 @@ mod tests {
             own_proxy_configured: false,
             group_proxy_configured: false,
             dns_rotation: State::Off,
+            third_party: State::Off,
             vpn: None,
             own_proxy_text: String::new(),
             custom_dns_text: String::new(),

@@ -621,7 +621,20 @@ pub fn vpn_exit() -> Option<bool> {
 }
 
 fn vpn_usable() -> bool {
-    crate::net::tunnel_up() && vpn_exit() == Some(true)
+    crate::net::tunnel_up() && vpn_exit_usable(vpn_exit(), crate::settings::third_party_allowed())
+}
+
+/// Whether a tunnel exiting as `exit` says may carry the gate hosts.
+///
+/// An exit in a blocked region never: every request would be refused. An exit
+/// nobody could read (the trace hosts unreachable) only when there is nothing
+/// else - without third-party services the VPN is the one route left, and a
+/// refusal benches it like any other route.
+fn vpn_exit_usable(exit: Option<bool>, third_party: bool) -> bool {
+    match exit {
+        Some(permitted) => permitted,
+        None => !third_party,
+    }
 }
 
 /// Whether `kind` is worth offering the next gate connection to. The route
@@ -1814,5 +1827,14 @@ mod tests {
         assert!(wait_until(Duration::from_millis(150), Duration::from_millis(40), || false).is_none());
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(150) && took < Duration::from_millis(600), "{took:?}");
+    }
+
+    #[test]
+    fn the_vpn_is_tried_on_an_unread_exit_only_without_third_parties() {
+        assert!(vpn_exit_usable(Some(true), false));
+        assert!(vpn_exit_usable(Some(true), true));
+        assert!(!vpn_exit_usable(Some(false), false), "a Russian exit is refused anyway");
+        assert!(vpn_exit_usable(None, false), "the VPN is the only route left");
+        assert!(!vpn_exit_usable(None, true), "the pool is there to fall back on");
     }
 }

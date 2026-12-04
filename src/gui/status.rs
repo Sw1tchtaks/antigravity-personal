@@ -136,6 +136,11 @@ pub struct Facts {
     pub overloaded: Option<(Duration, String)>,
     /// The newest 401 in the last ten minutes: how long ago, and how many.
     pub unauthorized: Option<(Duration, usize)>,
+    /// Third-party services are off and the relay has no route to the gate
+    /// hosts: no tunnel it may use and no proxy of the user's own. `Some` with
+    /// what the tunnel looks like: `None` inside for no tunnel, the exit
+    /// country (possibly empty, unread) when there is one.
+    pub no_route: Option<Option<String>>,
 }
 
 /// One 401 can be a token refreshed a moment late; a credential Google stopped
@@ -246,6 +251,13 @@ impl Facts {
                 .as_ref()
                 .map(|o| (aged(o.ago), o.model.clone())),
             unauthorized: gate.unauthorized.map(|u| (aged(u.ago), u.count)),
+            no_route: relay
+                .filter(|r| {
+                    !s.third_party.is_on()
+                        && !r.routes.is_empty()
+                        && !r.routes.iter().any(|row| row.usable)
+                })
+                .map(|r| r.tunnel.then(|| r.vpn_exit.clone())),
         }
     }
 }
@@ -312,6 +324,13 @@ pub fn switch_text(cap: Cap) -> (&'static str, &'static str) {
              Формат: логин:пароль@адрес:порт — или просто адрес:порт, если пароля нет, \
              например ivan:secret@203.0.113.9:3128. Только HTTP-прокси, SOCKS не \
              подойдёт. Google может не принять прокси из дата-центра даже там.",
+        ),
+        Cap::ThirdParty => (
+            "Сторонние сервисы разблокировки",
+            "Выключено (по умолчанию): до Google только через ваш VPN с выходом не в РФ \
+             или свой прокси, сторонние серверы не участвуют. Включено: можно и через \
+             DNS-AI.ru — чужой сервис, через сервер которого пойдут соединения с Google \
+             (содержимое он не видит, но видит, что и когда вы подключаетесь).",
         ),
         Cap::DnsRotation => (
             "Ротация между серверами",
@@ -603,6 +622,28 @@ pub fn headline(f: &Facts) -> Headline {
         }
     }
 
+    // Without third parties the user's VPN or own proxy is the only way to
+    // Google, and right now there is neither: say so before anything about a
+    // 400, which this explains.
+    if let Some(tunnel) = &f.no_route {
+        let why = match tunnel.as_deref() {
+            None => "VPN не включён, свой прокси не задан".to_string(),
+            Some("") => "VPN включён, но страну его выхода узнать не удалось".to_string(),
+            Some(country) => format!("VPN выходит в {country} — оттуда Google отвечает ошибкой 400"),
+        };
+        return Headline {
+            tone: Tone::Action,
+            title: "Нужен VPN или свой прокси".into(),
+            detail: format!(
+                "Сторонние сервисы разблокировки выключены, поэтому до Google нужен ваш \
+                 собственный путь: VPN с выходом не в РФ или свой HTTP-прокси. Сейчас: {why}. \
+                 Включите VPN или задайте прокси ниже — либо разрешите сторонние сервисы в \
+                 настройках сети."
+            ),
+            action: None,
+        };
+    }
+
     // A refusal newer than the newest answer is the live problem.
     let refused_last = match (f.refusal, f.answer) {
         (Some((r, _)), Some(a)) => r < a,
@@ -767,6 +808,24 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn no_route_without_third_parties_asks_for_a_vpn_or_a_proxy() {
+        let f = Facts {
+            no_route: Some(None),
+            refusal: Some((secs(30), 2)),
+            ..working()
+        };
+        let h = headline(&f);
+        assert_eq!((h.tone, h.title.as_str()), (Tone::Action, "Нужен VPN или свой прокси"));
+        assert!(h.detail.contains("VPN не включён"), "{}", h.detail);
+        let ru = headline(&Facts {
+            no_route: Some(Some("RU".into())),
+            ..working()
+        });
+        assert!(ru.detail.contains("VPN выходит в RU"), "{}", ru.detail);
+        assert_eq!(headline(&working()).title, "Всё включено");
     }
 
     /// G50, the report that started this: a refusal, then quiet. Quiet is not

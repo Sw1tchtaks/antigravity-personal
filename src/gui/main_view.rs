@@ -651,6 +651,8 @@ fn advanced_network(app: &mut App, ui: &mut egui::Ui) {
         vpn_exclusion_button(app, ui, facts);
     }
     ui.separator();
+    cap_row(app, ui, Cap::ThirdParty);
+    ui.separator();
     providers_list(app, ui);
 }
 
@@ -1036,11 +1038,12 @@ fn cap_row(app: &mut App, ui: &mut egui::Ui, cap: Cap) {
     let (title, icon, setup) = match cap {
         Cap::ClientPatch => ("Разблокировка входа", widgets::KEY, None),
         Cap::Watchdog => ("Автопатч", widgets::REFRESH, None),
-        Cap::Dns => ("Обход через DNS-AI", widgets::DNS, None),
+        Cap::Dns => ("Обход через DNS", widgets::DNS, None),
         Cap::LocalProxy => ("Локальный прокси", widgets::SERVER, None),
         Cap::OwnProxy => ("Свой HTTP-прокси", widgets::PROXY, Some(Setup::OwnAddress)),
         Cap::GroupProxy => ("Недоступный маршрут", widgets::GROUP, None),
         Cap::DnsRotation => (status::switch_text(cap).0, widgets::REFRESH, None),
+        Cap::ThirdParty => (status::switch_text(cap).0, widgets::GROUP, None),
     };
     let (_, hint) = status::switch_text(cap);
     let state = app

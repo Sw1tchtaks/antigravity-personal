@@ -152,6 +152,19 @@ pub struct Settings {
     /// scan (the pencil next to each path).
     pub manual_paths: Vec<PathBuf>,
 
+    /// Whether third-party unblock services (the built-in DNS pool, today
+    /// dns-ai.ru) may be used at all.
+    ///
+    /// Off by default (owner, 2026-12-05: «сделай режим без сторонних сервисов
+    /// и сделай его основным вариантом»). Such a service answers the gate hosts
+    /// with its own proxy, so every connection to Google passes through a
+    /// server somebody else runs. Off, the pool is never asked, and the gate
+    /// hosts are reached only through the user's own VPN or own proxy, with
+    /// Google's genuine addresses from the reference resolvers. A file written
+    /// before this field existed reads as off too: the new default applies to
+    /// everyone, not only to new installs.
+    pub third_party: bool,
+
     /// UI color theme preference (`system`, `light`, or `dark`).
     #[serde(default)]
     pub theme: ThemeMode,
@@ -182,6 +195,7 @@ impl Default for Settings {
             own_proxy_enabled: false,
             vpn_only: true,
             manual_paths: Vec::new(),
+            third_party: false,
             theme: ThemeMode::System,
         }
     }
@@ -411,6 +425,7 @@ fn cached_from_disk() -> Settings {
                 || old.provider_order != fresh.provider_order
                 || old.custom_dns != fresh.custom_dns
                 || old.rotate_providers != fresh.rotate_providers
+                || old.third_party != fresh.third_party
         });
         if changed {
             EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -441,6 +456,11 @@ pub fn disabled_providers_cached() -> Vec<String> {
 /// The user's provider order, for the resolver pool to lay itself out by.
 pub fn provider_order_cached() -> Vec<String> {
     cached().provider_order
+}
+
+/// Whether third-party unblock services may be asked (`Settings::third_party`).
+pub fn third_party_allowed() -> bool {
+    cached().third_party
 }
 
 /// Whether the pool may rotate, or only its first enabled member answers.
@@ -509,6 +529,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_from_before_the_switch_reads_as_no_third_party() {
+        // What every existing install has on disk: the pool in use, nothing
+        // said about third parties. The new default has to reach it too.
+        let s = parse(r#"{"dns": true, "local_proxy": true, "disabled_providers": [], "patch_declined": false}"#)
+            .expect("parses");
+        assert!(!s.third_party);
+        let on = parse(r#"{"third_party": true, "patch_declined": false}"#).expect("parses");
+        assert!(on.third_party);
+    }
+
+    #[test]
     fn a_missing_file_reads_as_the_defaults_not_an_error() {
         // Nothing has been written in a test process, so this exercises the
         // "first run" path that every new user takes.
@@ -516,6 +547,7 @@ mod tests {
         assert!(s.dns && s.local_proxy && s.auto_patch);
         assert!(!s.group_proxy_wanted());
         assert!(s.rotate_providers, "the pool races by default");
+        assert!(!s.third_party, "no third-party unblock service by default");
         assert!(
             !s.client_patch,
             "nothing is patched until something patches it"
