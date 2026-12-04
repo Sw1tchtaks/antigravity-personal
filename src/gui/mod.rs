@@ -5,6 +5,7 @@
 
 mod icon;
 mod main_view;
+mod scale;
 pub(crate) mod renderer;
 pub(crate) mod report;
 pub(crate) mod status;
@@ -21,6 +22,8 @@ use crate::update;
 
 const WIN_W: f32 = 940.0;
 const WIN_H: f32 = 650.0;
+const WIN_MIN_H: f32 = 570.0;
+const WIN_MAX_H: f32 = 4000.0;
 
 /// How many log lines are kept. The window can stay open for days; an unbounded
 /// Vec of every line a re-patch loop produced is a slow leak.
@@ -80,9 +83,26 @@ pub struct App {
     /// (`renderer::confirm`).
     frames: u8,
     theme: crate::settings::ThemeMode,
+    /// The monitor scale, to put the size limits back after a move (`scale`).
+    scale: scale::ScaleWatch,
 }
 
 impl App {
+    /// Re-applies the window's limits in points after it moved to a monitor of
+    /// another scale, and gives it back the height it had (see `scale`).
+    fn keep_size_across_monitors(&mut self, ctx: &egui::Context) {
+        let (ppp, height) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.native_pixels_per_point, vp.inner_rect.map(|r| r.height()))
+        });
+        let Some(ppp) = ppp else { return };
+        let Some(changed) = self.scale.observe(ppp, height) else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(WIN_W, WIN_MIN_H)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(WIN_W, WIN_MAX_H)));
+        let h = changed.height.unwrap_or(WIN_H).clamp(WIN_MIN_H, WIN_MAX_H);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(WIN_W, h)));
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
@@ -133,6 +153,7 @@ impl App {
             report_saved: None,
             report_clipboard_at: None,
             frames: 0,
+            scale: scale::ScaleWatch::default(),
             theme: settings.theme,
         }
     }
@@ -205,6 +226,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.keep_size_across_monitors(ui.ctx());
         // By the third pass two frames have been presented, which is where a
         // renderer that was going to fail at the swap chain has failed. egui
         // would otherwise sleep after the first one, so it is asked for more.
@@ -254,8 +276,8 @@ pub fn run() -> Result<(), String> {
                     .with_inner_size([WIN_W, WIN_H])
                     // Width is fixed: the layout is built for one width, and
                     // only the height is the user's to change.
-                    .with_min_inner_size([WIN_W, 570.0])
-                    .with_max_inner_size([WIN_W, 4000.0])
+                    .with_min_inner_size([WIN_W, WIN_MIN_H])
+                    .with_max_inner_size([WIN_W, WIN_MAX_H])
                     .with_maximize_button(false)
                     .with_title(title());
                 // The exe resource covers Explorer and the taskbar; this is what

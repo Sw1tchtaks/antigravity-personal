@@ -9,7 +9,8 @@ Outputs (all committed, so neither CI nor a source build needs Xcode):
                                  white arch on black in dark mode, inverted in
                                  light mode; clear and tinted from the system
   macos/Assets.car, AppIcon.icns compiled from it by actool (make_icons.sh)
-  icon.ico                       Windows: the inverted (black) arch, no plate
+  icon.ico                       Windows: black arch on a white plate (the
+                                 macOS light icon, flat)
   assets/icon_64.rgba            the window icon (Windows/Linux), the same
 
 Needs Pillow and numpy:  python3 -m pip install pillow numpy
@@ -75,24 +76,35 @@ def painted(alpha: Image.Image, colour) -> Image.Image:
     return out
 
 
-def fitted(g: Image.Image, size: int, margin: float, colour) -> Image.Image:
-    """The arch in one flat colour, fitted into `size` with `margin` free on
-    each side - a Windows icon has no plate around it."""
-    a = silhouette(g)
-    a = a.crop(a.getbbox())
-    inner = int(round(size * (1 - 2 * margin)))
-    scale = inner / max(a.size)
-    w, h = max(1, round(a.size[0] * scale)), max(1, round(a.size[1] * scale))
-    a = a.resize((w, h), Image.LANCZOS)
-    out = Image.new("RGBA", (size, size), colour + (0,))
-    out.paste(painted(a, colour), ((size - w) // 2, (size - h) // 2))
-    return out
+def plated(g: Image.Image, size: int, plate, arch, rim) -> Image.Image:
+    """The macOS light icon flattened for Windows: the arch on a rounded
+    square plate, in the same proportions the plate has on a Mac. `rim` is a
+    hairline round the plate so a white one does not vanish on a white
+    Explorer window. Drawn at 4x and scaled down for clean corners."""
+    k = 4
+    big = size * k
+    margin = 0 if size <= 24 else round(big * 0.04)
+    side = big - 2 * margin
+    radius = round(side * 0.225)
+    line = max(k, round(big / 128))
+    out = Image.new("RGBA", (big, big), plate + (0,))
+    d = ImageDraw.Draw(out)
+    box = (margin, margin, margin + side - 1, margin + side - 1)
+    d.rounded_rectangle(box, radius, fill=rim + (255,))
+    d.rounded_rectangle((box[0] + line, box[1] + line, box[2] - line, box[3] - line),
+                        max(0, radius - line), fill=plate + (255,))
+    a = silhouette(g).resize((side, side), Image.LANCZOS)
+    layer = Image.new("RGBA", (big, big), arch + (0,))
+    layer.paste(painted(a, arch), (margin, margin))
+    out.alpha_composite(layer)
+    return out.resize((size, size), Image.LANCZOS)
 
 
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
 # What Windows and the macOS light appearance get: the white arch inverted.
 INVERTED = BLACK
+RIM = (208, 208, 208)
 
 
 def icon_document(g: Image.Image) -> None:
@@ -154,13 +166,12 @@ def icon_document(g: Image.Image) -> None:
 
 
 def windows_icons(g: Image.Image) -> None:
+    # The macOS light icon, inverted from the dark one: black arch, white plate.
     sizes = [16, 24, 32, 48, 64, 128, 256]
-    # Small sizes get a thinner margin: a 16 px arch needs every pixel.
-    big = fitted(g, 256, 0.04, INVERTED)
-    frames = [fitted(g, s, 0.02 if s <= 32 else 0.04, INVERTED) for s in sizes]
-    big.save(os.path.join(ROOT, "icon.ico"), sizes=[(s, s) for s in sizes],
-             append_images=frames)
-    win64 = fitted(g, 64, 0.04, INVERTED)
+    frames = [plated(g, s, WHITE, INVERTED, RIM) for s in sizes]
+    frames[-1].save(os.path.join(ROOT, "icon.ico"), sizes=[(s, s) for s in sizes],
+                    append_images=frames[:-1])
+    win64 = plated(g, 64, WHITE, INVERTED, RIM)
     with open(os.path.join(ROOT, "assets", "icon_64.rgba"), "wb") as f:
         f.write(win64.tobytes())
 
