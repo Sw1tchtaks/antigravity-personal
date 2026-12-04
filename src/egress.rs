@@ -78,7 +78,10 @@ pub fn detect() -> Option<Egress> {
     })
 }
 
-/// The default route that belongs to real hardware. `Get-NetAdapter -Physical`
+/// The default route that belongs to real hardware, and whether a tunnel takes
+/// the traffic from it - by its own `0.0.0.0/0`, or by the `0.0.0.0/1` +
+/// `128.0.0.0/1` pair that OpenVPN, sing-box (Throne's TUN mode) and others
+/// lay over the default route instead of replacing it. `Get-NetAdapter -Physical`
 /// drops WireGuard/TAP tunnels and the Hyper-V/VMware virtual switches in one
 /// go, and requiring a real next hop drops host-only adapters, which carry a
 /// gateway address but no default route.
@@ -93,7 +96,8 @@ if ($mine.Count -eq 0) { 'none' } else { \
   $best=$mine | Sort-Object {[int]$_.RouteMetric + \
     [int](Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 \
       -ErrorAction SilentlyContinue).InterfaceMetric} | Select-Object -First 1; \
-  $vpn=@($def | Where-Object {$phys -notcontains $_.ifIndex}).Count -gt 0; \
+  $split=@(Get-NetRoute -DestinationPrefix '0.0.0.0/1','128.0.0.0/1' -PolicyStore ActiveStore -ErrorAction SilentlyContinue); \
+  $vpn=@(@($def)+@($split) | Where-Object {$phys -notcontains $_.ifIndex}).Count -gt 0; \
   '{0}|{1}|{2}' -f $best.ifIndex,$best.NextHop,$vpn }";
 
     let out = powershell(SCRIPT)?;

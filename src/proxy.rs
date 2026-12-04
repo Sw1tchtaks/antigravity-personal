@@ -577,11 +577,7 @@ fn connect_addrs(
 /// set it up to, and when it does not, the refusal benches this row and the
 /// next connection takes another.
 fn try_vpn(mut client: TcpStream, host: &str, port: u16) -> Result<(), TcpStream> {
-    let addrs: Vec<_> = crate::resolvers::genuine_a(host)
-        .into_iter()
-        .map(|a| std::net::SocketAddr::from((a, port)))
-        .collect();
-    let upstream = match connect_addrs(addrs, DIRECT_OPEN_BUDGET, 0) {
+    let upstream = match open_vpn(host, port, DIRECT_OPEN_BUDGET) {
         Ok(sock) => sock,
         Err(why) => {
             crate::dns_forwarder::log_proxy(&format!("через VPN {}: {}", host, why));
@@ -594,6 +590,42 @@ fn try_vpn(mut client: TcpStream, host: &str, port: u16) -> Result<(), TcpStream
     routes::note_used(routes::Kind::Vpn);
     splice(client, upstream);
     Ok(())
+}
+
+/// How the user's VPN is reached right now: a tunnel holding the route, or -
+/// with no tunnel - a VPN client's proxy on loopback (`vpn_proxy`).
+pub enum VpnPath {
+    Tunnel,
+    Proxy(upstream::Upstream),
+}
+
+pub fn vpn_path() -> Option<VpnPath> {
+    if crate::net::tunnel_up() {
+        Some(VpnPath::Tunnel)
+    } else {
+        crate::vpn_proxy::current().map(VpnPath::Proxy)
+    }
+}
+
+/// Whether the machine has a VPN of either kind.
+pub fn vpn_present() -> bool {
+    vpn_path().is_some()
+}
+
+/// A connection to genuine `host` through the user's VPN.
+fn open_vpn(host: &str, port: u16, budget: Duration) -> Result<TcpStream, String> {
+    match vpn_path() {
+        Some(VpnPath::Tunnel) => {
+            let addrs: Vec<_> = crate::resolvers::genuine_a(host)
+                .into_iter()
+                .map(|a| std::net::SocketAddr::from((a, port)))
+                .collect();
+            connect_addrs(addrs, budget, 0)
+        }
+        Some(VpnPath::Proxy(up)) => upstream::open(&up, host, port, budget)
+            .map_err(|why| format!("прокси VPN-клиента: {}", why)),
+        None => Err("VPN не включён".to_string()),
+    }
 }
 
 /// What the relay found out about the tunnel's exit: `Some(true)` for a
@@ -621,7 +653,7 @@ pub fn vpn_exit() -> Option<bool> {
 }
 
 fn vpn_usable() -> bool {
-    crate::net::tunnel_up() && vpn_exit_usable(vpn_exit(), crate::settings::third_party_allowed())
+    vpn_present() && vpn_exit_usable(vpn_exit(), crate::settings::third_party_allowed())
 }
 
 /// Whether a tunnel exiting as `exit` says may carry the gate hosts.
@@ -856,19 +888,15 @@ mod dns_probe_tests {
 }
 
 /// Times the user's VPN as a route, the same request as the others. Only while
-/// a tunnel holds the default route and exits somewhere usable; otherwise the
+/// a VPN is up (a tunnel or a VPN client's proxy) and exits somewhere usable; otherwise the
 /// row is simply unmeasured.
 pub fn probe_vpn() {
-    if !crate::net::tunnel_up() || vpn_exit() != Some(true) {
+    if !vpn_present() || vpn_exit() != Some(true) {
         routes::record_failure(routes::Kind::Vpn);
         return;
     }
     let started = Instant::now();
-    let addrs: Vec<_> = crate::resolvers::genuine_a(DIRECT_PROBE_HOST)
-        .into_iter()
-        .map(|a| std::net::SocketAddr::from((a, 443)))
-        .collect();
-    let outcome = connect_addrs(addrs, DIRECT_OPEN_BUDGET, 0).and_then(probe_request);
+    let outcome = open_vpn(DIRECT_PROBE_HOST, 443, DIRECT_OPEN_BUDGET).and_then(probe_request);
     match outcome {
         Ok(()) => routes::record(routes::Kind::Vpn, started.elapsed()),
         Err(why) => {

@@ -503,14 +503,17 @@ fn measure_vpn_exit() {
     let spawned = thread::Builder::new()
         .name("vpn-exit".to_string())
         .spawn(|| {
-            let exit = upstream::machine_exit();
+            let exit = match proxy::vpn_path() {
+                Some(proxy::VpnPath::Proxy(up)) => upstream::exit_info(&up),
+                _ => upstream::machine_exit(),
+            };
             let (country, permitted) = match &exit {
                 Some((_, loc)) => (loc.clone(), Some(!upstream::region_is_blocked(loc))),
                 None => (String::new(), None),
             };
-            // Only while a tunnel is still up: a measurement that raced the VPN
+            // Only while a VPN is still up: a measurement that raced the VPN
             // going down would otherwise offer a route that no longer exists.
-            if net::tunnel_up() {
+            if proxy::vpn_present() {
                 proxy::set_vpn_exit(permitted);
                 if let Ok(mut c) = VPN_EXIT_COUNTRY.lock() {
                     *c = country.clone();
@@ -570,7 +573,7 @@ fn warm_forever() {
             forced_for: resolvers::substitution_forced_for(),
             stood_down: resolvers::tunnel_carries_client(),
             loopback: loopback::active(),
-            tunnel: net::tunnel_up(),
+            tunnel: proxy::vpn_present(),
             vpn_exit: &exit_country,
             routes: routes::rows(|k| proxy::route_usable(k, ROUTE_PROBE_HOST)),
         });
@@ -639,19 +642,42 @@ fn warm_forever() {
                     "VPN отключён"
                 });
             }
-            if tunnel && (!was || proxy::vpn_exit().is_none()) {
+            // Up, down or still unmeasured: either way the VPN that is left -
+            // a tunnel, or a VPN client's proxy behind a tunnel that just went -
+            // is read again.
+            if proxy::vpn_present() && (tunnel != was || proxy::vpn_exit().is_none()) {
                 measure_vpn_exit();
                 since_exit_check = Duration::ZERO;
             }
-            if !tunnel {
-                proxy::set_vpn_exit(None);
-                if let Ok(mut c) = VPN_EXIT_COUNTRY.lock() {
-                    c.clear();
-                }
-            }
             since_vpn = Duration::ZERO;
         }
-        if net::tunnel_up() && since_exit_check >= VPN_EXIT_EVERY {
+        // A VPN client in system-proxy mode (Throne, v2rayN, Clash): no tunnel
+        // for the scan above to find, only a loopback proxy in the system
+        // settings. Read every pass - the tray toggles it at will - and cheap.
+        if crate::vpn_proxy::refresh() {
+            match crate::vpn_proxy::current() {
+                Some(up) if !net::tunnel_up() => {
+                    log(&format!(
+                        "VPN-клиент работает как системный прокси {} — маршрут «через ваш VPN» пойдёт через него",
+                        up.display()
+                    ));
+                    measure_vpn_exit();
+                    since_exit_check = Duration::ZERO;
+                }
+                Some(up) => log(&format!(
+                    "у VPN-клиента есть и системный прокси {} — пока поднят туннель, маршрут идёт через туннель",
+                    up.display()
+                )),
+                None => log("системный прокси VPN-клиента выключен"),
+            }
+        }
+        if !proxy::vpn_present() && proxy::vpn_exit().is_some() {
+            proxy::set_vpn_exit(None);
+            if let Ok(mut c) = VPN_EXIT_COUNTRY.lock() {
+                c.clear();
+            }
+        }
+        if proxy::vpn_present() && since_exit_check >= VPN_EXIT_EVERY {
             measure_vpn_exit();
             since_exit_check = Duration::ZERO;
         }

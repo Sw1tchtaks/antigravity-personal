@@ -59,6 +59,7 @@ mod tui;
 mod update;
 mod upstream;
 mod utils;
+mod vpn_proxy;
 mod watchdog;
 
 use asar::extract_asar;
