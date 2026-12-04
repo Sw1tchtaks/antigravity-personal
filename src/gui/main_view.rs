@@ -516,11 +516,11 @@ fn control_label(ui: &mut egui::Ui, icon: &str, title: &str, hint: &str) {
 fn bypass_master(app: &mut App, ui: &mut egui::Ui) {
     let mut on = app.status.as_ref().is_some_and(|s| s.bypass_on());
     let enabled = app.status.is_some() && !app.is_busy();
-    let flipped = widgets::switch_row(ui, &mut on, enabled, "Обход ошибки 400", |ui| {
+    let flipped = widgets::switch_row(ui, &mut on, enabled, status::BYPASS_TEXT.0, |ui| {
         control_label(
             ui,
             widgets::ROUTE,
-            "Обход ошибки 400",
+            status::BYPASS_TEXT.0,
             status::BYPASS_TEXT.1,
         );
     });
@@ -1035,17 +1035,17 @@ fn custom_dns_field(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn cap_row(app: &mut App, ui: &mut egui::Ui, cap: Cap) {
-    let (title, icon, setup) = match cap {
-        Cap::ClientPatch => ("Разблокировка входа", widgets::KEY, None),
-        Cap::Watchdog => ("Автопатч", widgets::REFRESH, None),
-        Cap::Dns => ("Обход через DNS", widgets::DNS, None),
-        Cap::LocalProxy => ("Локальный прокси", widgets::SERVER, None),
-        Cap::OwnProxy => ("Свой HTTP-прокси", widgets::PROXY, Some(Setup::OwnAddress)),
-        Cap::GroupProxy => ("Недоступный маршрут", widgets::GROUP, None),
-        Cap::DnsRotation => (status::switch_text(cap).0, widgets::REFRESH, None),
-        Cap::ThirdParty => (status::switch_text(cap).0, widgets::GROUP, None),
+    let (title, hint) = status::switch_text(cap);
+    let (icon, setup) = match cap {
+        Cap::ClientPatch => (widgets::KEY, None),
+        Cap::Watchdog => (widgets::REFRESH, None),
+        Cap::Dns => (widgets::DNS, None),
+        Cap::LocalProxy => (widgets::SERVER, None),
+        Cap::OwnProxy => (widgets::PROXY, Some(Setup::OwnAddress)),
+        Cap::GroupProxy => (widgets::GROUP, None),
+        Cap::DnsRotation => (widgets::REFRESH, None),
+        Cap::ThirdParty => (widgets::GROUP, None),
     };
-    let (_, hint) = status::switch_text(cap);
     let state = app
         .status
         .as_ref()

@@ -73,14 +73,15 @@ impl Cap {
 
     pub fn title(self) -> &'static str {
         match self {
-            Cap::ClientPatch => "Разблокировать вход в аккаунт",
-            Cap::Watchdog => "Автопатч Antigravity",
-            Cap::Dns => "Обход через DNS",
+            Cap::ClientPatch => "Разблокировка входа",
+            Cap::Watchdog => "Автопатч",
+            Cap::Dns if cfg!(target_os = "windows") => "Перехват DNS",
+            Cap::Dns => "Подмена адресов",
             Cap::LocalProxy => "Локальный прокси",
             Cap::OwnProxy => "Свой HTTP-прокси",
             Cap::GroupProxy => "Прокси из группы",
-            Cap::DnsRotation => "Ротация DNS-серверов",
-            Cap::ThirdParty => "Сторонние сервисы разблокировки",
+            Cap::DnsRotation => "Ротация DNS",
+            Cap::ThirdParty => "Сторонние сервисы",
         }
     }
 }
@@ -735,7 +736,7 @@ fn startup_housekeeping(ctx: &mut Ctx) {
         ctx.log(
             Level::Warn,
             "Antigravity идёт через активный VPN — правила DNS сняты, чтобы не перебивать \
-             ваш туннель. Выключите VPN и включите «Обход через DNS» заново.",
+             ваш туннель. Выключите VPN и включите «Перехват DNS» заново.",
         );
     }
 }
@@ -880,6 +881,7 @@ impl Status {
         self.group_proxy = State::Blocked("Маршрут автора удалён из личной сборки.".into());
         self.custom_dns_text = s.custom_dns.clone();
         self.third_party = if s.third_party { State::On } else { State::Off };
+        self.dns = idle_substitution_note(self.dns, s, cfg!(target_os = "macos"));
         self.dns_rotation = if s.rotate_providers {
             State::On
         } else {
@@ -1128,6 +1130,22 @@ fn dns_state(
                 State::Off
             }
         }
+    }
+}
+
+/// What the substitution switch says on macOS while nothing can substitute.
+const IDLE_SUBSTITUTION: &str = "сейчас не используется: нет стороннего или своего DNS";
+
+/// On macOS the DNS switch is only the route through a substituted address,
+/// and without third-party services or a server of the user's own nothing
+/// substitutes: on, but idle - said so rather than drawn as if it did
+/// something. Elsewhere the switch carries the interception and is left alone.
+fn idle_substitution_note(dns: State, s: &Settings, macos: bool) -> State {
+    let idle = macos && !s.third_party && s.custom_dns.trim().is_empty();
+    match dns {
+        State::On if idle => State::Partial(IDLE_SUBSTITUTION.into()),
+        State::Partial(note) if note == IDLE_SUBSTITUTION && !idle => State::On,
+        other => other,
     }
 }
 
@@ -1402,7 +1420,7 @@ fn apply(ctx: &mut Ctx, cap: Cap, on: bool) {
             ctx.log(
                 Level::Ok,
                 if on {
-                    "Сторонние сервисы разблокировки разрешены — DNS-AI снова в списке."
+                    "Сторонние сервисы включены — DNS-AI.ru снова в списке."
                 } else {
                     "Сторонние сервисы выключены — до Google только через ваш VPN или свой прокси."
                 },
@@ -1847,14 +1865,14 @@ fn set_watchdog(ctx: &mut Ctx, on: bool) {
 // --- DNS -------------------------------------------------------------------
 
 fn enable_dns(ctx: &mut Ctx) {
-    ctx.log(Level::Step, "Обход через DNS");
+    ctx.log(Level::Step, Cap::Dns.title());
 
     #[cfg(target_os = "macos")]
     {
         // The daemon reads this preference independently, including at startup.
         ctx.settings.local_proxy = true;
         if !ctx.settings.save() {
-            ctx.log(Level::Err, "Не удалось сохранить настройки DNS-обхода.");
+            ctx.log(Level::Err, "Не удалось сохранить настройки.");
             return;
         }
     }
@@ -1895,7 +1913,7 @@ fn enable_dns(ctx: &mut Ctx) {
     }
 
     #[cfg(target_os = "macos")]
-    ctx.log(Level::Ok, "DNS-обход выполняется внутри локального прокси; системный DNS не меняется.");
+    ctx.log(Level::Ok, "Подмена адресов работает внутри локального прокси; системный DNS не меняется.");
 
     // Both of these were taken down *by* `disable_dns` rather than by the user,
     // so they come back with it. Anything the user switched off themselves stays
@@ -1909,7 +1927,7 @@ fn enable_dns(ctx: &mut Ctx) {
 }
 
 fn disable_dns(ctx: &mut Ctx) {
-    ctx.log(Level::Step, "Отключение обхода через DNS");
+    ctx.log(Level::Step, format!("{}: выключение", Cap::Dns.title()));
 
     // The relay is also the carrier of every route (local proxy, own proxy,
     // group, exits): it stays while any of them is wanted, and only the rules
@@ -1931,7 +1949,7 @@ fn disable_dns(ctx: &mut Ctx) {
     #[cfg(not(target_os = "macos"))]
     ctx.log(Level::Ok, "Правила DNS сняты.");
     #[cfg(target_os = "macos")]
-    ctx.log(Level::Ok, "DNS-обход внутри локального прокси отключён.");
+    ctx.log(Level::Ok, "Подмена адресов выключена.");
     if keep_relay {
         ctx.log(
             Level::Info,
@@ -2239,7 +2257,7 @@ fn enable_local_proxy(ctx: &mut Ctx) {
     let Some(port) = proxy::wait_for_our_listener(Duration::from_secs(3)) else {
         ctx.log(
             Level::Err,
-            "Локальный прокси не отвечает — сначала включите «Обход через DNS».",
+            "Локальный прокси не отвечает — сначала включите «Обход ошибки 400».",
         );
         return;
     };
@@ -2663,5 +2681,20 @@ mod tests {
             dns_state(true, true, true, Some(VpnSeen::CarryingClient), true, true),
             State::On
         );
+    }
+
+    #[test]
+    fn idle_substitution_is_noted_on_macos_only_while_nothing_substitutes() {
+        let mut s = Settings::default();
+        let idle = idle_substitution_note(State::On, &s, true);
+        assert!(idle.is_on(), "noted, still on");
+        assert_eq!(idle.note(), Some(IDLE_SUBSTITUTION));
+        assert_eq!(idle_substitution_note(State::On, &s, false), State::On);
+        assert_eq!(idle_substitution_note(State::Off, &s, true), State::Off);
+        s.third_party = true;
+        assert_eq!(idle_substitution_note(idle.clone(), &s, true), State::On);
+        s.third_party = false;
+        s.custom_dns = "192.0.2.53".into();
+        assert_eq!(idle_substitution_note(idle, &s, true), State::On);
     }
 }

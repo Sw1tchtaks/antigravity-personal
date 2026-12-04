@@ -609,7 +609,7 @@ pub fn remove_proxy(_url: &str, _ca_path: &str) -> Result<(), String> {
 fn session_manager_proxy(ours: &str) -> Option<ForeignProxy> {
     for name in [LEGACY_PROXY_ENV_VAR, "https_proxy"] {
         if let Some(value) = crate::macos::getenv(name) {
-            if !is_ours_on_any_port(&value, ours) {
+            if !is_ours_on_any_port(&value, ours) && !is_vpn_client_proxy(&value) {
                 return Some(ForeignProxy {
                     value,
                     found_in: format!("{} в launchctl (окружение приложений)", name),
@@ -688,7 +688,7 @@ pub fn foreign_proxy(ours: &str) -> Option<ForeignProxy> {
     for name in [LEGACY_PROXY_ENV_VAR, "https_proxy"] {
         if let Ok(value) = std::env::var(name) {
             let value = value.trim().to_string();
-            if !value.is_empty() && !is_ours_on_any_port(&value, ours) {
+            if !value.is_empty() && !is_ours_on_any_port(&value, ours) && !is_vpn_client_proxy(&value) {
                 return Some(ForeignProxy {
                     value,
                     found_in: format!("переменная среды {}", name),
@@ -881,6 +881,33 @@ fn current_env_in(name: &str, scope: &str) -> Option<String> {
 /// and "may we take it off" - a value naming the old port is still ours to
 /// remove, never a foreign proxy to stand aside for. "Is it ours *and still
 /// current*" is `is_our_proxy_value`.
+/// A proxy on this machine's loopback that is not ours: what a VPN client
+/// (Shadowrocket's MacPacket on `127.0.0.1:1082`, Clash, V2Box) hands every
+/// app it starts. It is the tunnel's own front door, not a proxy the user
+/// chose for Antigravity, and ours does not take anything from it: our routes
+/// leave through the same tunnel. Field report 2026-12-05: the window drew the
+/// local proxy as blocked by «в системе задан свой прокси» while the model was
+/// answering through it.
+///
+/// Only the environment counts this way. `http.proxy` in Antigravity's own
+/// settings is something the user typed there, loopback or not.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn is_vpn_client_proxy(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    let v = v.split_once("://").map_or(v.as_str(), |(_, rest)| rest);
+    let host_port = v.split('/').next().unwrap_or("");
+    let host_port = host_port.rsplit_once('@').map_or(host_port, |(_, h)| h);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.rsplit_once(':').map_or(host_port, |(h, _)| h)
+    };
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn is_ours_on_any_port(value: &str, url: &str) -> bool {
     is_our_proxy_value(value, url) || is_our_proxy_value(value, &crate::proxy::default_url())
 }
@@ -1300,5 +1327,21 @@ mod tests {
     fn proxy_env_queries_run_without_panic() {
         let _ = proxy_env_value();
         let _ = proxy_env_is_ours();
+    }
+
+    #[test]
+    fn a_loopback_proxy_from_the_environment_is_a_vpn_client_not_the_user_s() {
+        for v in [
+            "http://127.0.0.1:1082",
+            "127.0.0.1:7890",
+            "http://localhost:8080/",
+            "http://user:pw@127.0.0.1:1082",
+            "http://[::1]:1082",
+        ] {
+            assert!(is_vpn_client_proxy(v), "{v}");
+        }
+        for v in ["http://10.0.0.5:3128", "proxy.example.com:8080", "http://203.0.113.9:3128", ""] {
+            assert!(!is_vpn_client_proxy(v), "{v}");
+        }
     }
 }
