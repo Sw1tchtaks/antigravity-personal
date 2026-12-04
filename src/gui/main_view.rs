@@ -505,11 +505,6 @@ fn status_card(app: &mut App, ui: &mut egui::Ui) {
     if let Some(path) = reveal {
         crate::utils::reveal_in_explorer(&path);
     }
-    if f.relay_uses_vpn {
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(status::VPN_TRAFFIC_NOTICE).color(theme::palette(ui).warn));
-        vpn_exclusion_button(app, ui, &f);
-    }
 }
 
 /// How long the card goes on saying where the report was saved. Four seconds
@@ -717,12 +712,7 @@ fn dev_open() -> bool {
 }
 
 fn advanced_network(app: &mut App, ui: &mut egui::Ui) {
-    let facts = facts(app);
-    let relay_uses_vpn = facts.as_ref().is_some_and(|f| f.relay_uses_vpn);
-    network_facts(app, ui, relay_uses_vpn);
-    if let Some(facts) = facts.as_ref().filter(|f| !f.relay_uses_vpn) {
-        vpn_exclusion_button(app, ui, facts);
-    }
+    network_facts(app, ui);
     ui.separator();
     cap_row(app, ui, Cap::ThirdParty);
     if cfg!(target_os = "macos") {
@@ -750,56 +740,10 @@ fn info_open(ui: &egui::Ui, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn vpn_exclusion_path(facts: &status::Facts) -> std::io::Result<std::path::PathBuf> {
-    match (facts.relay_running, facts.relay_exe.as_str()) {
-        (true, "") => Ok(crate::background::installed_exe()),
-        (true, path) => Ok(path.into()),
-        (false, _) => std::env::current_exe(),
-    }
-}
-
-/// Copies the executable path needed by per-app split tunnelling.
-fn vpn_exclusion_button(app: &mut App, ui: &mut egui::Ui, facts: &status::Facts) {
-    let copied = app
-        .vpn_path_copied
-        .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
-    let label = if copied {
-        "Путь скопирован"
-    } else {
-        "Скопировать путь для исключения VPN"
-    };
-    ui.horizontal(|ui| {
-        if ui
-            .add(egui::Button::new(egui::RichText::new(label).size(13.0)))
-            .clicked()
-        {
-            if let Ok(exe) = vpn_exclusion_path(facts) {
-                let path = exe.display().to_string();
-                if crate::utils::set_clipboard_text(&path) {
-                    app.vpn_path_copied = Some(std::time::Instant::now());
-                } else {
-                    ui.ctx().copy_text(path);
-                }
-            }
-        }
-        info_toggle(ui, "vpn-info");
-    });
-    if info_open(ui, "vpn-info") {
-        widgets::hint(
-            ui,
-            "Копирует путь к запущенной службе обхода или к самому анлокеру, если служба \
-             выключена. Вставьте путь в список исключений VPN.",
-        );
-    }
-    if copied {
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
-    }
-}
-
 /// What the relay says about the network right now: the VPN, where it comes
 /// out, and the path in use. Facts, not advice - there is nothing here the
 /// user has to act on, which is why it sits in the folded section.
-fn network_facts(app: &App, ui: &mut egui::Ui, relay_uses_vpn: bool) {
+fn network_facts(app: &App, ui: &mut egui::Ui) {
     let Some(r) = app.gate.relay.as_ref() else {
         return;
     };
@@ -818,9 +762,7 @@ fn network_facts(app: &App, ui: &mut egui::Ui, relay_uses_vpn: bool) {
             r.vpn_exit
         )
     };
-    if !relay_uses_vpn {
-        widgets::hint(ui, &vpn);
-    }
+    widgets::hint(ui, &vpn);
     if !r.route.is_empty() {
         widgets::hint(ui, &format!("Первый путь сейчас: {}.", r.route));
     }
@@ -1426,44 +1368,6 @@ pub fn path_dialog(app: &mut App, ctx: &egui::Context) {
         app.path_dialog = Some(text);
     } else {
         app.path_dialog_error = None;
-    }
-}
-
-#[cfg(test)]
-mod vpn_exclusion_tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn copies_the_running_service_path_without_a_vpn_warning() {
-        let relay_exe = PathBuf::from("custom-install").join("relay");
-        let mut facts = status::Facts {
-            relay_running: true,
-            relay_exe: relay_exe.display().to_string(),
-            ..Default::default()
-        };
-        assert_eq!(vpn_exclusion_path(&facts).unwrap(), relay_exe);
-
-        facts.relay_uses_vpn = true;
-        assert_eq!(vpn_exclusion_path(&facts).unwrap(), relay_exe);
-
-        facts.relay_running = false;
-        assert_eq!(
-            vpn_exclusion_path(&facts).unwrap(),
-            std::env::current_exe().unwrap()
-        );
-    }
-
-    #[test]
-    fn uses_the_installed_service_path_before_the_first_report() {
-        let facts = status::Facts {
-            relay_running: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            vpn_exclusion_path(&facts).unwrap(),
-            crate::background::installed_exe()
-        );
     }
 }
 

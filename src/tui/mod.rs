@@ -848,17 +848,11 @@ impl App {
             None => 3,
         }
         .min(area.height / 3);
-        let vpn_h = if facts.as_ref().is_some_and(|f| f.relay_uses_vpn) {
-            wrapped_height(status::VPN_TRAFFIC_NOTICE, area.width)
-        } else {
-            0
-        };
         let log_h = if area.height >= 32 { 9 } else { 6 };
-        let log_h = log_h.min(area.height.saturating_sub(8 + card_h + vpn_h));
-        let [top, card, vpn, list, hint, journal, keys] = Layout::vertical([
+        let log_h = log_h.min(area.height.saturating_sub(8 + card_h));
+        let [top, card, list, hint, journal, keys] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(card_h),
-            Constraint::Length(vpn_h),
             Constraint::Min(4),
             Constraint::Length(2),
             Constraint::Length(log_h),
@@ -868,14 +862,6 @@ impl App {
 
         f.render_widget(Paragraph::new(self.title_line()), top);
         self.draw_card(f, card, headline.as_ref());
-        if vpn_h != 0 {
-            f.render_widget(
-                Paragraph::new(status::VPN_TRAFFIC_NOTICE)
-                    .style(Style::new().fg(Color::Yellow))
-                    .wrap(Wrap { trim: true }),
-                vpn,
-            );
-        }
 
         let rows = self.rows();
         let (at, _) = self.cursor(&rows);

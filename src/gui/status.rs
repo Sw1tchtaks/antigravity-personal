@@ -22,9 +22,6 @@ use std::time::Duration;
 use crate::gate::View;
 use crate::ops::{Cap, Status};
 
-pub const VPN_TRAFFIC_NOTICE: &str = "Трафик анлокера идёт через VPN.\n\
-    Если возникают ошибки, добавьте анлокер в исключения приложения VPN.";
-
 /// How the card is coloured, and how loud it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -95,7 +92,6 @@ pub struct Facts {
     /// once the relay answers the gate hosts.
     pub bypass_on: bool,
     pub relay_running: bool,
-    pub relay_uses_vpn: bool,
     pub relay_outdated: bool,
     /// Our DNS rules are in. Without them nothing on the machine asks the
     /// service anything, however healthy it is.
@@ -112,6 +108,8 @@ pub struct Facts {
     /// The route the relay credited with the last answer, or the one it would
     /// use now.
     pub route: Option<String>,
+    /// Where the user's VPN comes out, a country code; empty when unknown.
+    pub vpn_exit: String,
     /// What keeps the local proxy from listening, as the relay diagnosed it.
     pub proxy_blocked: Option<crate::gate::Blocker>,
     /// What keeps the gate hosts' door on `:443` shut, the same way.
@@ -224,12 +222,6 @@ impl Facts {
             patch_on: s.client_patch.is_on(),
             bypass_on: s.bypass_on(),
             relay_running: s.relay_running,
-            relay_uses_vpn: s.relay_running
-                && (relay.is_some_and(|r| r.vpn_traffic)
-                    || matches!(
-                        s.relay_egress,
-                        Some(crate::egress::ClientEgress::Tunnel | crate::egress::ClientEgress::Mixed)
-                    )),
             relay_outdated: s.relay_outdated,
             // Rules are only owed while the DNS switch is on: a route running alone
             // (own proxy, group, exits) has none by design.
@@ -239,6 +231,7 @@ impl Facts {
             answer,
             answered,
             route,
+            vpn_exit: relay.map(|r| r.vpn_exit.clone()).unwrap_or_default(),
             proxy_blocked: blocker(relay, "proxy"),
             door_blocked: blocker(relay, "door"),
             dns_blocked: blocker(relay, "dns"),
@@ -720,17 +713,14 @@ pub fn headline(f: &Facts) -> Headline {
         };
     }
 
+    let traffic = traffic_text(f)
+        .map(|t| format!("Трафик Antigravity к Google идёт {t}."))
+        .unwrap_or_default();
     if let Some(ago) = f.answer {
-        let route = f
-            .route
-            .as_deref()
-            .filter(|r| !r.is_empty())
-            .map(|r| format!(" · путь: {r}"))
-            .unwrap_or_default();
         return Headline {
             tone: Tone::Ok,
             title: "Работает".into(),
-            detail: format!("Модель ответила {}{route}.", ago_text(ago)),
+            detail: format!("Модель ответила {}. {traffic}", ago_text(ago)).trim_end().to_string(),
             action: None,
         };
     }
@@ -747,11 +737,30 @@ pub fn headline(f: &Facts) -> Headline {
     Headline {
         tone: Tone::Wait,
         title: "Всё включено".into(),
-        detail: "Напишите что-нибудь в чат Antigravity — здесь появится подтверждение, что модель \
-                 ответила."
-            .into(),
+        detail: format!(
+            "{traffic} Напишите что-нибудь в чат Antigravity — здесь появится подтверждение, \
+             что модель ответила."
+        )
+        .trim_start()
+        .to_string(),
         action: None,
     }
+}
+
+/// The route in force, said as a path: «через ваш VPN (выход FI)».
+fn traffic_text(f: &Facts) -> Option<String> {
+    let route = f.route.as_deref().filter(|r| !r.is_empty())?;
+    let kind = crate::routes::ALL.iter().find(|k| k.label() == route)?;
+    use crate::routes::Kind;
+    Some(match kind {
+        Kind::Vpn if !f.vpn_exit.is_empty() => format!("через ваш VPN (выход {})", f.vpn_exit),
+        Kind::Vpn => "через ваш VPN".into(),
+        Kind::Own => "через ваш HTTP-прокси".into(),
+        Kind::Group => "через прокси из группы".into(),
+        Kind::Exits => "через сторонний сервис (встроенный выход)".into(),
+        Kind::Relay => "через сторонний сервис (резервный релей)".into(),
+        Kind::Direct => "через сторонний DNS-сервис".into(),
+    })
 }
 
 fn capitalise(s: &str) -> String {
@@ -837,6 +846,20 @@ mod tests {
         });
         assert!(ru.detail.contains("VPN выходит в RU"), "{}", ru.detail);
         assert_eq!(headline(&working()).title, "Всё включено");
+    }
+
+    #[test]
+    fn the_card_says_which_way_the_traffic_goes() {
+        let f = Facts {
+            route: Some("через ваш VPN".into()),
+            vpn_exit: "FI".into(),
+            ..working()
+        };
+        let h = headline(&f);
+        assert_eq!(h.title, "Всё включено");
+        assert!(h.detail.starts_with("Трафик Antigravity к Google идёт через ваш VPN (выход FI)."), "{}", h.detail);
+        let ok = headline(&Facts { answer: Some(secs(20)), ..f });
+        assert!(ok.detail.contains("через ваш VPN (выход FI)"), "{}", ok.detail);
     }
 
     /// Field report 2026-12-05: Throne on Windows, the model answering, and the
