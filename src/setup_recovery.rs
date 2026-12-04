@@ -17,6 +17,9 @@
 //! app, so a route that keeps failing never turns into a restart loop (the app
 //! gives up on a server restarted three times in quick succession, G92).
 
+// Only the macOS service calls in; elsewhere the log reading stays for its tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::{

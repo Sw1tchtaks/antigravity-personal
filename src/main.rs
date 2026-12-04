@@ -631,6 +631,18 @@ fn main() {
     }) {
         utils::attach_parent_console();
     }
+    // Print and leave. Without this the flag fell through to the window, which
+    // also closes every other open copy: CI's "Verify executable" step hung on
+    // it until the 45-minute limit on every push (2026-12-03).
+    if env::args().skip(1).any(|a| {
+        matches!(
+            a.trim_start_matches('-').to_ascii_lowercase().as_str(),
+            "version" | "v"
+        )
+    }) {
+        println!("Antigravity Personal {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
 
     if env::args().any(|a| a == background::FORWARDER_FLAG) {
         dns_forwarder::detach_console();

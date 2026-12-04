@@ -1,0 +1,47 @@
+name: Personal Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'personal/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup set profile minimal
+          rustup default stable
+          rustc -V
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: personal-windows-x64
+      - name: Run unit tests
+        shell: bash
+        run: cargo test --locked -- --test-threads=1
+      - name: Build
+        shell: bash
+        run: cargo build --locked --release
+      - name: Verify executable
+        shell: bash
+        run: |
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p out
+          cp target/release/ag_unlocker.exe "out/AG_${VERSION}.exe"
+          cp windows/README.md PROVENANCE.md out/
+          cp assets/lucide-LICENSE.txt out/THIRD-PARTY-NOTICES.txt
+          timeout 60 "out/AG_${VERSION}.exe" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Antigravity-Personal-windows-x64
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
