@@ -108,8 +108,6 @@ pub struct Facts {
     /// The route the relay credited with the last answer, or the one it would
     /// use now.
     pub route: Option<String>,
-    /// Where the user's VPN comes out, a country code; empty when unknown.
-    pub vpn_exit: String,
     /// What keeps the local proxy from listening, as the relay diagnosed it.
     pub proxy_blocked: Option<crate::gate::Blocker>,
     /// What keeps the gate hosts' door on `:443` shut, the same way.
@@ -231,7 +229,6 @@ impl Facts {
             answer,
             answered,
             route,
-            vpn_exit: relay.map(|r| r.vpn_exit.clone()).unwrap_or_default(),
             proxy_blocked: blocker(relay, "proxy"),
             door_blocked: blocker(relay, "door"),
             dns_blocked: blocker(relay, "dns"),
@@ -714,13 +711,13 @@ pub fn headline(f: &Facts) -> Headline {
     }
 
     let traffic = traffic_text(f)
-        .map(|t| format!("Трафик Antigravity к Google идёт {t}."))
+        .map(|t| format!("\nТрафик — {t}"))
         .unwrap_or_default();
     if let Some(ago) = f.answer {
         return Headline {
             tone: Tone::Ok,
             title: "Работает".into(),
-            detail: format!("Модель ответила {}. {traffic}", ago_text(ago)).trim_end().to_string(),
+            detail: format!("Модель ответила {}.{traffic}", ago_text(ago)),
             action: None,
         };
     }
@@ -737,29 +734,22 @@ pub fn headline(f: &Facts) -> Headline {
     Headline {
         tone: Tone::Wait,
         title: "Всё включено".into(),
-        detail: format!(
-            "{traffic} Напишите что-нибудь в чат Antigravity — здесь появится подтверждение, \
-             что модель ответила."
-        )
-        .trim_start()
-        .to_string(),
+        detail: format!("Напишите в чат Antigravity, чтобы проверить.{traffic}"),
         action: None,
     }
 }
 
-/// The route in force, said as a path: «через ваш VPN (выход FI)».
-fn traffic_text(f: &Facts) -> Option<String> {
+/// The route in force, in a word or two: «VPN».
+fn traffic_text(f: &Facts) -> Option<&'static str> {
+    use crate::routes::Kind;
     let route = f.route.as_deref().filter(|r| !r.is_empty())?;
     let kind = crate::routes::ALL.iter().find(|k| k.label() == route)?;
-    use crate::routes::Kind;
     Some(match kind {
-        Kind::Vpn if !f.vpn_exit.is_empty() => format!("через ваш VPN (выход {})", f.vpn_exit),
-        Kind::Vpn => "через ваш VPN".into(),
-        Kind::Own => "через ваш HTTP-прокси".into(),
-        Kind::Group => "через прокси из группы".into(),
-        Kind::Exits => "через сторонний сервис (встроенный выход)".into(),
-        Kind::Relay => "через сторонний сервис (резервный релей)".into(),
-        Kind::Direct => "через сторонний DNS-сервис".into(),
+        Kind::Vpn => "VPN",
+        Kind::Own => "ваш прокси",
+        Kind::Group => "прокси группы",
+        Kind::Exits | Kind::Relay => "сторонний сервис",
+        Kind::Direct => "сторонний DNS",
     })
 }
 
@@ -852,14 +842,13 @@ mod tests {
     fn the_card_says_which_way_the_traffic_goes() {
         let f = Facts {
             route: Some("через ваш VPN".into()),
-            vpn_exit: "FI".into(),
             ..working()
         };
         let h = headline(&f);
         assert_eq!(h.title, "Всё включено");
-        assert!(h.detail.starts_with("Трафик Antigravity к Google идёт через ваш VPN (выход FI)."), "{}", h.detail);
+        assert_eq!(h.detail, "Напишите в чат Antigravity, чтобы проверить.\nТрафик — VPN");
         let ok = headline(&Facts { answer: Some(secs(20)), ..f });
-        assert!(ok.detail.contains("через ваш VPN (выход FI)"), "{}", ok.detail);
+        assert_eq!(ok.detail, "Модель ответила 20 секунд назад.\nТрафик — VPN");
     }
 
     /// Field report 2026-12-05: Throne on Windows, the model answering, and the
@@ -907,7 +896,7 @@ mod tests {
         assert_eq!(h.tone, Tone::Ok);
         assert_eq!(h.title, "Работает");
         assert!(h.detail.contains("1 минуту назад"), "{}", h.detail);
-        assert!(h.detail.contains("встроенный выход"), "{}", h.detail);
+        assert!(h.detail.ends_with("Трафик — сторонний сервис"), "{}", h.detail);
     }
 
     /// Found live: an answer, then a refusal, then quiet. Once the refusal is
