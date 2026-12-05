@@ -8,7 +8,7 @@ Verified on Windows using an isolated Rust 1.100.0 GNU toolchain:
 - cargo test --locked -- --test-threads=1: 362 passed, 0 failed, 28 ignored.
 - Live public DoH substitution check for cloudcode-pa.googleapis.com and
   daily-cloudcode-pa.googleapis.com: passed. No system configuration changed.
-- Shell syntax checked for macOS build, package and launch commands.
+- Shell syntax checked for macOS build and package scripts.
 - Source archive verified; .command and .sh have Unix executable permissions.
 - LICENSE and copyright notices updated for Sw1tchtaks/antigravity-personal.
 

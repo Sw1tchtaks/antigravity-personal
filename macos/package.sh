@@ -26,11 +26,11 @@ cp macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # macos/AppIcon.icon by tools/make_icons.sh. Older systems use the .icns.
 cp macos/Assets.car "$APP/Contents/Resources/Assets.car"
 cp PROVENANCE.md "$APP/Contents/Resources/PROVENANCE.md"
-cp PROVENANCE.md README.md "$BUNDLE/"
-cp assets/lucide-LICENSE.txt "$BUNDLE/THIRD-PARTY-NOTICES.txt"
-cp macos/launch.command "$BUNDLE/Запустить.command"
-cp macos/tui.command "$BUNDLE/Терминал.command"
-chmod +x "$APP/Contents/MacOS/ag_unlocker" "$BUNDLE/Запустить.command" "$BUNDLE/Терминал.command"
+# Only the app goes out: the notices and PROVENANCE travel inside it, and
+# the terminal UI is the app's own `--tui`.
+rm -f "$BUNDLE/PROVENANCE.md" "$BUNDLE/README.md" "$BUNDLE/THIRD-PARTY-NOTICES.txt" \
+    "$BUNDLE/Запустить.command" "$BUNDLE/Терминал.command"
+chmod +x "$APP/Contents/MacOS/ag_unlocker"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,5 +52,6 @@ PLIST
 /usr/bin/codesign --force --sign - "$APP/Contents/MacOS/ag_unlocker"
 /usr/bin/codesign --force --sign - "$APP"
 /usr/bin/codesign --verify --deep --strict --verbose "$APP"
-tar -C "$OUT" -czf "$BUNDLE.tar.gz" "$(basename "$BUNDLE")"
+# The archive holds the .app alone; the updater looks for it at any depth.
+tar -C "$BUNDLE" -czf "$BUNDLE.tar.gz" "Antigravity Personal.app"
 printf '\nГотово: %s\nАрхив: %s.tar.gz\n' "$APP" "$BUNDLE"
