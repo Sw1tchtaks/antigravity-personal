@@ -29,13 +29,11 @@ cargo build --locked --release --target x86_64-pc-windows-gnu -q
 OUT=run/windows-$VERSION
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp target/x86_64-pc-windows-gnu/release/ag_unlocker.exe "$OUT/AntigravityPersonal.exe"
-# Тот же файл под старым именем: его ищут обновляторы 2.36.2–2.36.8.
-cp "$OUT/AntigravityPersonal.exe" "$OUT/AG_$VERSION.exe"
 
 echo "== $TAG"
 git push -q origin HEAD:main
 git tag -a "$TAG" -m "$NOTES"
 git push -q origin "$TAG"
-gh release create "$TAG" "$MAC" "$OUT/AntigravityPersonal.exe" "$OUT/AG_$VERSION.exe" \
+gh release create "$TAG" "$MAC" "$OUT/AntigravityPersonal.exe" \
     --repo "$REPO" --title "Antigravity Personal $VERSION" --notes "$NOTES" --latest
 echo "Готово: https://github.com/$REPO/releases/tag/$TAG"

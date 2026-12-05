@@ -458,7 +458,8 @@ pub fn remove_previous(old: &Path) {
 
 /// The Windows exe's one name, whatever the release: a shortcut to it keeps
 /// working across updates, and the release asset the updater downloads (from
-/// 2.36.9; 2.36.2-2.36.8 looked for `AG_<version>.exe`).
+/// 2.36.9; 2.36.2-2.36.8 looked for `AG_<version>.exe`, which releases no
+/// longer carry).
 pub const STABLE_EXE: &str = "AntigravityPersonal.exe";
 
 /// A copy started as `AG_<version>.exe` (downloaded by hand, or put there by
