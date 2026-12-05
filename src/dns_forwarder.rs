@@ -273,6 +273,23 @@ pub fn record_version() {
         fs::create_dir_all(dir).ok();
     }
     fs::write(version_path(), RELAY_VERSION.to_string()).ok();
+    fs::write(app_version_path(), crate::update::current_version()).ok();
+}
+
+/// The app release the installed relay comes from, beside its generation.
+/// The generation only moves when the relay's protocol does, so on its own it
+/// called a service left at an older release current - and «Починить», which
+/// the update's message pointed to, never appeared (field report 2026-12-05).
+fn app_version_path() -> PathBuf {
+    log_dir().join("relay.app")
+}
+
+/// `None` for a relay from before this file was written.
+pub fn installed_app_version() -> Option<String> {
+    fs::read_to_string(app_version_path())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// The relay generation currently installed. `0` for a relay old enough not to

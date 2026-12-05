@@ -352,7 +352,10 @@ mod windows_impl {
     /// versioning" rather than "no relay at all".
     pub fn relay_is_outdated() -> bool {
         installed_exe().exists()
-            && dns_forwarder::installed_version() < dns_forwarder::RELAY_VERSION
+            && (dns_forwarder::installed_version() < dns_forwarder::RELAY_VERSION
+                || dns_forwarder::installed_app_version().is_none_or(|v| {
+                    crate::update::newer(&v, crate::update::current_version())
+                }))
     }
 
     /// Brings the relay up, reinstalling it whenever the installed copy is not this

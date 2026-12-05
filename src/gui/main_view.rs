@@ -383,28 +383,11 @@ fn status_card(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter().text(
                     rect.center(), egui::Align2::CENTER_CENTER, icon, theme::icon_font(19.0), accent,
                 );
-                if h.tone == Tone::Ok {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("Модель ответила").size(22.0).strong());
-                        if let Some(ago) = f.answer {
-                            ui.label(egui::RichText::new(format!("Последний ответ {}", status::ago_text(ago))).size(12.5).color(colors.muted));
-                        }
-                    });
-                    if let Some(route) = f.route.as_deref().filter(|r| !r.is_empty()) {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("Маршрут").size(12.0).color(colors.muted));
-                                ui.label(egui::RichText::new(route).size(13.5));
-                            });
-                        });
-                    }
-                } else {
-                    ui.label(egui::RichText::new(&h.title).size(22.0).strong());
-                }
+                // One layout for every state: title, then the detail lines
+                // («Трафик — VPN» among them), the same on every platform.
+                ui.label(egui::RichText::new(&h.title).size(22.0).strong());
             });
-            if h.tone != Tone::Ok {
-                ui.label(egui::RichText::new(&h.detail).size(13.5).color(colors.text));
-            }
+            ui.label(egui::RichText::new(&h.detail).size(13.5).color(colors.text));
             if let Some(action) = h.action {
                 ui.add_space(10.0);
                 if widgets::primary(ui, action.label(), !busy).clicked() {
