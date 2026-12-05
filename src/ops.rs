@@ -496,6 +496,11 @@ fn run_worker(
                         Level::Ok,
                         format!("Обновлено до версии {}.", crate::update::current_version()),
                     ),
+                    Err(_) if cfg!(windows) && !crate::utils::is_admin() => ctx.log(
+                        Level::Warn,
+                        "Приложение обновлено. Службу обновит «Починить» — нужны права администратора."
+                            .to_string(),
+                    ),
                     Err(e) => ctx.log(
                         Level::Warn,
                         format!("Приложение обновлено, служба — нет: {e}"),

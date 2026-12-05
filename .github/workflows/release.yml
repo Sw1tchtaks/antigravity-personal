@@ -68,8 +68,8 @@ jobs:
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p run
           cp target/release/ag_unlocker.exe "run/AntigravityPersonal.exe"
-          # The same file under the old name: the updaters of 2.36.2-2.36.7
-          # look for this asset.
+          # The same file under the old name: the updaters of 2.36.2-2.36.8
+          # look for this asset. Drop it once no machine runs those.
           cp target/release/ag_unlocker.exe "run/AG_${VERSION}.exe"
           timeout 60 "run/AntigravityPersonal.exe" --version
       - uses: actions/upload-artifact@v4

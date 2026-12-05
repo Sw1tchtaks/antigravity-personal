@@ -538,6 +538,16 @@ pub fn relaunch_elevated() -> bool {
 /// The same, with `params` as the new process's command line (after the exe).
 #[cfg(target_os = "windows")]
 pub fn relaunch_elevated_with(params: &str) -> bool {
+    let Ok(exe) = env::current_exe() else {
+        return false;
+    };
+    run_elevated(&exe, params)
+}
+
+/// Starts `exe` with `params` behind a UAC prompt; `false` when it did not
+/// start, the user saying no included.
+#[cfg(target_os = "windows")]
+pub fn run_elevated(exe: &std::path::Path, params: &str) -> bool {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(
@@ -553,9 +563,6 @@ pub fn relaunch_elevated_with(params: &str) -> bool {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    let Ok(exe) = env::current_exe() else {
-        return false;
-    };
     let op = wide("runas");
     let params_w = wide(params);
     let file = wide(&exe.to_string_lossy());

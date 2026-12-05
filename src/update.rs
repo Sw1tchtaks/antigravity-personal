@@ -82,7 +82,7 @@ pub fn asset_name(version: &str) -> Option<String> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some(format!("Antigravity-Personal-{version}-macos-arm64.tar.gz"))
     } else if cfg!(all(windows, target_arch = "x86_64")) {
-        Some(format!("AG_{version}.exe"))
+        Some(STABLE_EXE.to_string())
     } else {
         None
     }
@@ -392,7 +392,19 @@ fn install_bytes(_release: &Release, bytes: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         return Err(format!("новая версия не встаёт на место: {e}"));
     }
-    // An elevated window starts it elevated too, which the service update needs.
+    // The service's copy lives in ProgramData, which only an administrator
+    // may write: a window without the rights starts the new copy behind a UAC
+    // prompt, so the service is updated in the same step. Field report
+    // 2026-12-05: «служба — нет: не скопировать exe: Отказано в доступе».
+    // An elevated window starts it elevated anyway; a «Нет» to the prompt
+    // starts it as it is, and the card offers «Починить» later.
+    let service = crate::background::installed_exe().exists();
+    if service && !crate::utils::is_admin() {
+        let params = format!("{AFTER_UPDATE_FLAG} \"{}\"", old.display());
+        if crate::utils::run_elevated(&target, &params) {
+            return Ok(());
+        }
+    }
     Command::new(&target)
         .arg(AFTER_UPDATE_FLAG)
         .arg(&old)
@@ -445,8 +457,8 @@ pub fn remove_previous(old: &Path) {
 }
 
 /// The Windows exe's one name, whatever the release: a shortcut to it keeps
-/// working across updates. Releases still ship `AG_<version>.exe` too, for the
-/// updaters of 2.36.2-2.36.7, which look for that asset.
+/// working across updates, and the release asset the updater downloads (from
+/// 2.36.9; 2.36.2-2.36.8 looked for `AG_<version>.exe`).
 pub const STABLE_EXE: &str = "AntigravityPersonal.exe";
 
 /// A copy started as `AG_<version>.exe` (downloaded by hand, or put there by
