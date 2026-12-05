@@ -91,14 +91,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
-          cat > notes.md <<'EOF'
-          **macOS (Apple Silicon):** `…-macos-arm64.tar.gz` — распакуйте и откройте «Antigravity Personal.app».
-          **Windows 10/11 x64:** `AntigravityPersonal.exe` — один файл, запускается без установки (`AG_<версия>.exe` — тот же файл для старых версий).
-
-          Сборки без платной подписи: macOS попросит «Всё равно открыть», Windows SmartScreen — «Подробнее → Выполнить в любом случае».
-          EOF
+          # The notes are the annotated tag's message: a few short lines.
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "Antigravity Personal ${GITHUB_REF_NAME#v}" \
-            --notes-file notes.md \
-            --generate-notes
+            --notes-from-tag
