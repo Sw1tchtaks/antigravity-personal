@@ -425,7 +425,11 @@ fn exe_or_default(exe: &str) -> String {
     } else if cfg!(target_os = "windows") {
         r"C:\ProgramData\AGPersonal\ag_dns.exe".to_string()
     } else {
-        "~/.local/share/agunlocker/ag_proxy".to_string()
+        if cfg!(target_os = "macos") {
+            "~/.local/share/agunlocker/Antigravity Personal.app".to_string()
+        } else {
+            "~/.local/share/agunlocker/ag_proxy".to_string()
+        }
     }
 }
 

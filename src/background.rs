@@ -607,6 +607,9 @@ mod windows_impl {
         }
         Ok(())
     }
+
+    /// Only the macOS agents changed shape.
+    pub fn migrate_legacy() {}
 }
 
 // Linux: phase 2 is the **proxy route**, not the DNS relay. This runs the local
@@ -647,7 +650,27 @@ mod unix_impl {
         xdg("XDG_DATA_HOME", ".local/share").join("agunlocker")
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn installed_exe() -> PathBuf {
+        install_dir().join("ag_proxy")
+    }
+
+    /// macOS: the copy is an app bundle, so «Объекты входа» in System Settings
+    /// lists the service as «Antigravity Personal» with the app's icon, not as
+    /// a bare `ag_proxy` with a terminal icon.
+    #[cfg(target_os = "macos")]
+    const SERVICE_BUNDLE: &str = "Antigravity Personal.app";
+
+    #[cfg(target_os = "macos")]
+    pub fn installed_exe() -> PathBuf {
+        install_dir()
+            .join(SERVICE_BUNDLE)
+            .join("Contents/MacOS/ag_unlocker")
+    }
+
+    /// The bare `ag_proxy` the agents ran before the copy became a bundle.
+    #[cfg(target_os = "macos")]
+    fn legacy_exe() -> PathBuf {
         install_dir().join("ag_proxy")
     }
 
@@ -777,6 +800,7 @@ mod unix_impl {
 
     /// Puts this exe where the units run it from. True when the copy on disk
     /// changed (a unit already running it then has to be restarted).
+    #[cfg(not(target_os = "macos"))]
     fn install_copy() -> Result<bool, String> {
         let src = std::env::current_exe().map_err(|e| format!("нет пути к exe: {}", e))?;
         let dir = install_dir();
@@ -808,6 +832,89 @@ mod unix_impl {
             })?;
         }
         Ok(replaced)
+    }
+
+    /// macOS: the whole bundle this exe runs from (Info.plist, icon, seal),
+    /// copied with `ditto` beside the old one and swapped in by rename, so a
+    /// running service keeps its files until the restart. Outside a bundle (a
+    /// `cargo run` build) a minimal one is made around the bare binary.
+    #[cfg(target_os = "macos")]
+    fn install_copy() -> Result<bool, String> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        let src = std::env::current_exe().map_err(|e| format!("нет пути к exe: {}", e))?;
+        let dir = install_dir();
+        let exe = installed_exe();
+        fs::create_dir_all(&dir).map_err(|e| format!("не создать {}: {}", dir.display(), e))?;
+        // Spotlight and Launchpad must not list the service as a second app.
+        let _ = fs::write(dir.join(".metadata_never_index"), b"");
+        if src == exe || same_contents(&src, &exe) {
+            return Ok(false);
+        }
+        let fresh = dir.join(".bundle.new");
+        let _ = fs::remove_dir_all(&fresh);
+        let src_bundle = src
+            .parent()
+            .and_then(|m| m.parent())
+            .and_then(|c| c.parent())
+            .filter(|b| b.extension().is_some_and(|e| e == "app"))
+            .filter(|b| b.join("Contents/Info.plist").is_file());
+        match src_bundle {
+            Some(b) => {
+                let ok = Command::new("/usr/bin/ditto")
+                    .arg(b)
+                    .arg(&fresh)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    let _ = fs::remove_dir_all(&fresh);
+                    return Err("копия приложения (ditto) не удалась".to_string());
+                }
+                let name = src.file_name().unwrap_or_default();
+                if name != "ag_unlocker" {
+                    let macos = fresh.join("Contents/MacOS");
+                    fs::rename(macos.join(name), macos.join("ag_unlocker"))
+                        .map_err(|e| format!("копия exe: {}", e))?;
+                }
+            }
+            None => {
+                let macos = fresh.join("Contents/MacOS");
+                fs::create_dir_all(&macos).map_err(|e| format!("копия exe: {}", e))?;
+                fs::copy(&src, macos.join("ag_unlocker")).map_err(|e| format!("копия exe: {}", e))?;
+                let _ = fs::write(
+                    fresh.join("Contents/Info.plist"),
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                     <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+                     \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                     <plist version=\"1.0\"><dict>\
+                     <key>CFBundleExecutable</key><string>ag_unlocker</string>\
+                     <key>CFBundleIdentifier</key><string>local.antigravity.personal</string>\
+                     <key>CFBundleName</key><string>Antigravity Personal</string>\
+                     <key>CFBundlePackageType</key><string>APPL</string>\
+                     </dict></plist>\n",
+                );
+            }
+        }
+        let _ = fs::set_permissions(
+            fresh.join("Contents/MacOS/ag_unlocker"),
+            fs::Permissions::from_mode(0o755),
+        );
+        // A copy of a browser download keeps its quarantine flag, and launchd
+        // would then be refused the binary by Gatekeeper.
+        crate::macos::strip_quarantine(&fresh);
+        let target = dir.join(SERVICE_BUNDLE);
+        let old = dir.join(".bundle.old");
+        let _ = fs::remove_dir_all(&old);
+        if target.exists() {
+            fs::rename(&target, &old).map_err(|e| format!("замена копии: {}", e))?;
+        }
+        if let Err(e) = fs::rename(&fresh, &target) {
+            let _ = fs::rename(&old, &target);
+            let _ = fs::remove_dir_all(&fresh);
+            return Err(format!("замена копии: {}", e));
+        }
+        let _ = fs::remove_dir_all(&old);
+        Ok(true)
     }
 
     /// Whether two files hold the same bytes. Unreadable counts as different, so
@@ -858,8 +965,16 @@ mod unix_impl {
     /// The copy the units run from has to be there before either of them starts.
     /// Starting the proxy here would switch the 400 bypass on behind the user's
     /// back, so this is only the file.
+    #[cfg(not(target_os = "macos"))]
     pub fn ensure_installed() -> Result<(), String> {
         install_copy().map(|_| ())
+    }
+
+    /// macOS: the one agent puts the copy in place itself when it is (re)written,
+    /// so it can tell a replaced copy and restart onto it.
+    #[cfg(target_os = "macos")]
+    pub fn ensure_installed() -> Result<(), String> {
+        Ok(())
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -884,65 +999,89 @@ mod unix_impl {
         Ok(())
     }
 
-    // ---- macOS: launchd user agents in place of the systemd user units (S80).
-    // Same copy (`install_copy`), same flags, same data dir handed to the job;
-    // `~/Library/LaunchAgents/<label>.plist` existing is what "enabled" means.
+    // ---- macOS: one launchd user agent for both jobs. It runs the relay
+    // (`--proxy`), the auto-patch watcher (`--watchdog`) or both in one process,
+    // as its arguments say; those arguments are the state. Two agents of one
+    // binary showed in «Объекты входа» as two identical `ag_proxy` items.
 
     #[cfg(target_os = "macos")]
     const PROXY_LABEL: &str = "com.agunlocker.proxy";
+    /// The watcher's own agent before it moved into the proxy's.
     #[cfg(target_os = "macos")]
-    const WATCHDOG_LABEL: &str = "com.agunlocker.watchdog";
+    const LEGACY_WATCHDOG_LABEL: &str = "com.agunlocker.watchdog";
 
-    /// The agent's plist: the installed copy with `flag`, kept alive, with the
+    /// The agent's plist: the installed copy with `flags`, kept alive, with the
     /// data dir the window reads (`log_dir()` follows `XDG_DATA_HOME`, which
     /// launchd does not carry).
     #[cfg(target_os = "macos")]
-    fn agent_text(label: &str, flag: &str) -> String {
+    fn agent_text(flags: &[&str]) -> String {
         let data_home = crate::dns_forwarder::log_dir()
             .parent()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        crate::macos::agent_plist(
-            label,
-            &[installed_exe().display().to_string(), flag.to_string()],
-            &[("XDG_DATA_HOME", data_home)],
-            true,
-        )
+        let mut args = vec![installed_exe().display().to_string()];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        crate::macos::agent_plist(PROXY_LABEL, &args, &[("XDG_DATA_HOME", data_home)], true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn agent_runs(flag: &str) -> bool {
+        fs::read_to_string(crate::macos::agent_plist_path(PROXY_LABEL))
+            .is_ok_and(|t| t.contains(&format!("<string>{flag}</string>")))
     }
 
     #[cfg(target_os = "macos")]
     pub fn is_enabled() -> bool {
-        crate::macos::agent_exists(PROXY_LABEL)
+        agent_runs(PROXY_FLAG)
     }
 
     #[cfg(target_os = "macos")]
     pub fn is_watchdog_enabled() -> bool {
-        crate::macos::agent_exists(WATCHDOG_LABEL)
+        agent_runs(WATCHDOG_FLAG) || crate::macos::agent_exists(LEGACY_WATCHDOG_LABEL)
     }
 
     #[cfg(target_os = "macos")]
     pub fn is_running() -> bool {
-        crate::macos::agent_is_running(PROXY_LABEL)
+        is_enabled() && crate::macos::agent_is_running(PROXY_LABEL)
     }
 
-    /// Installs the copy, writes the agent and loads it. A changed plist is
-    /// reloaded by `agent_install`; a replaced copy under an unchanged plist
-    /// needs a kickstart to leave the old binary.
+    /// Writes the one agent for what is wanted and loads it; with nothing
+    /// wanted, removes it and the copy. A changed plist is reloaded by
+    /// `agent_install`; a replaced copy under an unchanged plist needs a
+    /// kickstart to leave the old binary.
     #[cfg(target_os = "macos")]
-    pub fn ensure_running() -> Result<(), String> {
+    fn apply(relay: bool, watchdog: bool) -> Result<(), String> {
+        crate::macos::agent_remove(LEGACY_WATCHDOG_LABEL);
+        if !relay && !watchdog {
+            crate::macos::agent_remove(PROXY_LABEL);
+            let _ = fs::remove_dir_all(install_dir().join(SERVICE_BUNDLE));
+            let _ = fs::remove_file(legacy_exe());
+            let _ = fs::remove_file(install_dir().join(".metadata_never_index"));
+            let _ = fs::remove_dir(install_dir());
+            return Ok(());
+        }
         let replaced = install_copy()?;
-        let changed =
-            crate::macos::agent_install(PROXY_LABEL, &agent_text(PROXY_LABEL, PROXY_FLAG))?;
+        let mut flags = Vec::new();
+        if relay {
+            flags.push(PROXY_FLAG);
+        }
+        if watchdog {
+            flags.push(WATCHDOG_FLAG);
+        }
+        let changed = crate::macos::agent_install(PROXY_LABEL, &agent_text(&flags))?;
+        let _ = fs::remove_file(legacy_exe());
         if replaced && !changed && !crate::macos::agent_restart(PROXY_LABEL) {
             return Err(
-                "новая версия прокси записана, но служба не перезапустилась (launchctl)"
+                "новая версия службы записана, но служба не перезапустилась (launchctl)"
                     .to_string(),
             );
         }
-        if replaced && is_watchdog_enabled() {
-            crate::macos::agent_restart(WATCHDOG_LABEL);
-        }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn ensure_running() -> Result<(), String> {
+        apply(true, is_watchdog_enabled())
     }
 
     #[cfg(target_os = "macos")]
@@ -954,46 +1093,43 @@ mod unix_impl {
 
     #[cfg(target_os = "macos")]
     pub fn enable_watchdog() -> Result<(), String> {
-        let replaced = install_copy()?;
-        let changed = crate::macos::agent_install(
-            WATCHDOG_LABEL,
-            &agent_text(WATCHDOG_LABEL, WATCHDOG_FLAG),
-        )?;
-        if replaced && !changed && !crate::macos::agent_restart(WATCHDOG_LABEL) {
-            return Err("автопатч записан, но служба не перезапустилась (launchctl)".to_string());
-        }
-        Ok(())
+        apply(is_enabled(), true)
     }
 
     #[cfg(target_os = "macos")]
     pub fn disable_watchdog() {
-        crate::macos::agent_remove(WATCHDOG_LABEL);
+        let _ = apply(is_enabled(), false);
     }
 
     #[cfg(target_os = "macos")]
     pub fn disable() -> Result<(), String> {
-        crate::macos::agent_remove(PROXY_LABEL);
-        if !is_watchdog_enabled() {
-            let _ = fs::remove_file(installed_exe());
-            let _ = fs::remove_dir(install_dir());
+        apply(false, is_watchdog_enabled())
+    }
+
+    /// After an in-place update: the agent onto this build.
+    #[cfg(target_os = "macos")]
+    pub fn refresh_after_update() -> Result<(), String> {
+        if is_enabled() || is_watchdog_enabled() {
+            apply(is_enabled(), is_watchdog_enabled())?;
+            crate::macos::agent_restart(PROXY_LABEL);
         }
         Ok(())
     }
 
-    /// After an in-place update: the service and auto-patch onto this build.
-    /// The copy is replaced by `ensure_running`; the watchdog agent runs that
-    /// same file, so it is restarted to leave the old one.
+    /// Folds the two agents of older builds (relay and watcher, each running a
+    /// bare `ag_proxy`) into the one bundle-backed agent. Quiet when there is
+    /// nothing old.
     #[cfg(target_os = "macos")]
-    pub fn refresh_after_update() -> Result<(), String> {
-        if is_enabled() {
-            ensure_running()?;
+    pub fn migrate_legacy() {
+        let old_watchdog = crate::macos::agent_exists(LEGACY_WATCHDOG_LABEL);
+        let old_copy = agent_runs(&legacy_exe().display().to_string());
+        if old_watchdog || old_copy {
+            let _ = apply(is_enabled(), is_watchdog_enabled());
         }
-        if is_watchdog_enabled() {
-            enable_watchdog()?;
-            crate::macos::agent_restart(WATCHDOG_LABEL);
-        }
-        Ok(())
     }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn migrate_legacy() {}
 
     #[cfg(not(target_os = "macos"))]
     pub fn refresh_after_update() -> Result<(), String> {

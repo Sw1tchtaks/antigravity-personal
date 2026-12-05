@@ -672,14 +672,19 @@ fn main() {
         return;
     }
 
-    if env::args().any(|a| a == background::WATCHDOG_FLAG) {
+    let service_flag = |f: &str| env::args().any(|a| a == f);
+    if service_flag(background::WATCHDOG_FLAG) && !service_flag(background::PROXY_FLAG) {
         dns_forwarder::detach_console();
         watchdog::run_forever();
         return;
     }
 
-    if env::args().any(|a| a == background::PROXY_FLAG) {
+    if service_flag(background::PROXY_FLAG) {
         dns_forwarder::detach_console();
+        // macOS runs relay and watcher as one agent: both flags, one process.
+        if service_flag(background::WATCHDOG_FLAG) {
+            watchdog::start();
+        }
         if let Err(e) = dns_forwarder::run_proxy_service() {
             dns_forwarder::log_fatal(&e);
             std::process::exit(1);
@@ -708,6 +713,8 @@ fn main() {
     }
     // And their files: the `AG_<version>.exe` copies of older releases.
     update::sweep_old_copies();
+    // macOS: the relay and watcher agents of older builds become one.
+    std::thread::spawn(background::migrate_legacy);
 
     if tui::requested() {
         run_tui(None);
