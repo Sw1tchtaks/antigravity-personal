@@ -702,7 +702,11 @@ fn main() {
     // A window of an older release left open would keep re-applying its own
     // state under this one.
     instances::close_others();
-    // And their files: on Windows each release is its own `AG_<version>.exe`.
+    // Windows: one exe name for every release, so a shortcut survives updates.
+    if update::adopt_stable_name() {
+        return;
+    }
+    // And their files: the `AG_<version>.exe` copies of older releases.
     update::sweep_old_copies();
 
     if tui::requested() {

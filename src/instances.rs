@@ -9,10 +9,13 @@
 //! flag, and the pkexec helper carries one too, so none of them is touched.
 
 /// Whether a process image name is a copy of the unlocker window: the exe this
-/// one runs as, or any other release of it (`AG_<version>.exe` on Windows).
+/// one runs as, or any other release of it (`AG_<version>.exe` on Windows, or
+/// the stable `AntigravityPersonal.exe`).
 fn is_window_name(name: &str, own: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    if lower == own.to_ascii_lowercase() {
+    if lower == own.to_ascii_lowercase()
+        || lower == crate::update::STABLE_EXE.to_ascii_lowercase()
+    {
         return true;
     }
     lower
@@ -134,6 +137,8 @@ mod tests {
         assert!(is_window_name("AG_2.22.0.exe", "AG_2.23.1.exe"));
         assert!(is_window_name("AG_2.23.1.exe", "AG_2.23.1.exe"));
         assert!(is_window_name("ag_unlocker", "ag_unlocker"));
+        assert!(is_window_name("AntigravityPersonal.exe", "AG_2.36.8.exe"));
+        assert!(is_window_name("AG_2.36.7.exe", "AntigravityPersonal.exe"));
         assert!(!is_window_name("ag_dns.exe", "AG_2.23.1.exe"));
         assert!(!is_window_name("ag_proxy", "ag_unlocker"));
         assert!(!is_window_name("Antigravity.exe", "AG_2.23.1.exe"));

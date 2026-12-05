@@ -8,7 +8,7 @@
 Новый релиз выпускается тегом с версией из `Cargo.toml`:
 
 ```sh
-git tag v2.36.7 && git push origin v2.36.7
+git tag v2.36.8 && git push origin v2.36.8
 ```
 
 GitHub Actions сам прогонит тесты, соберёт обе версии и опубликует релиз.
@@ -33,7 +33,7 @@ bash macos/build.command
 ```
 
 Первая сборка скачает библиотеки и может занять несколько минут.
-Результат: **run/Antigravity-Personal-2.36.7-macos-arm64/Antigravity Personal.app**
+Результат: **run/Antigravity-Personal-2.36.8-macos-arm64/Antigravity Personal.app**
 и архив `.tar.gz` рядом. Если папка исходников называется `source`,
 результат окажется в соседнем `run`. Выходную папку можно задать переменной
 `AG_PERSONAL_OUT`. Приложение и его бинарник получают локальную ad-hoc подпись;

@@ -368,25 +368,34 @@ fn find_app(dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn install_bytes(release: &Release, bytes: &[u8]) -> Result<(), String> {
+fn install_bytes(_release: &Release, bytes: &[u8]) -> Result<(), String> {
     use std::process::Command;
     let exe = std::env::current_exe().map_err(|e| format!("нет пути к exe: {e}"))?;
     let dir = exe.parent().ok_or("нет папки программы")?;
-    let fresh = dir.join(&release.asset);
-    if fresh == exe {
-        return Err("эта версия уже запущена".into());
-    }
-    let part = dir.join(format!("{}.part", release.asset));
+    // Always under the one name, so a shortcut to it outlives every update.
+    let target = dir.join(STABLE_EXE);
+    let part = dir.join(format!("{STABLE_EXE}.part"));
     std::fs::write(&part, bytes).map_err(|e| format!("запись в {}: {e}", dir.display()))?;
-    let _ = std::fs::remove_file(&fresh);
-    std::fs::rename(&part, &fresh).map_err(|e| {
+    // A running exe cannot be overwritten, but it can be renamed: this copy
+    // steps aside to `.old`, and the new one takes its place.
+    let old = dir.join(format!("{}.old", exe.file_name().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| {
         let _ = std::fs::remove_file(&part);
-        format!("новая версия не встаёт на место: {e}")
+        format!("текущая версия не отходит в сторону: {e}")
     })?;
+    if target != exe {
+        let _ = std::fs::remove_file(&target);
+    }
+    if let Err(e) = std::fs::rename(&part, &target) {
+        let _ = std::fs::rename(&old, &exe);
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("новая версия не встаёт на место: {e}"));
+    }
     // An elevated window starts it elevated too, which the service update needs.
-    Command::new(&fresh)
+    Command::new(&target)
         .arg(AFTER_UPDATE_FLAG)
-        .arg(&exe)
+        .arg(&old)
         .spawn()
         .map_err(|e| format!("новая версия не запустилась: {e}"))?;
     Ok(())
@@ -417,7 +426,7 @@ pub fn remove_previous(old: &Path) {
     let expected = if cfg!(target_os = "macos") {
         name.starts_with('.') && name.ends_with(".app.old")
     } else {
-        name.starts_with("AG_") && name.ends_with(".exe") && old != me
+        (name.starts_with("AG_") && name.ends_with(".exe") || name.ends_with(".exe.old")) && old != me
     };
     if !expected {
         return;
@@ -433,6 +442,49 @@ pub fn remove_previous(old: &Path) {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// The Windows exe's one name, whatever the release: a shortcut to it keeps
+/// working across updates. Releases still ship `AG_<version>.exe` too, for the
+/// updaters of 2.36.2-2.36.7, which look for that asset.
+pub const STABLE_EXE: &str = "AntigravityPersonal.exe";
+
+/// A copy started as `AG_<version>.exe` (downloaded by hand, or put there by
+/// an older updater) copies itself to [`STABLE_EXE`] beside it, starts that
+/// with the same arguments and asks the caller to exit. `false` when it is
+/// already the stable name or the copy could not be made - then it simply
+/// runs as it is.
+#[cfg(windows)]
+pub fn adopt_stable_name() -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    let name = me.file_name().unwrap_or_default().to_string_lossy().to_string();
+    if name.eq_ignore_ascii_case(STABLE_EXE) || older_copies([name.as_str()], "999999").is_empty() {
+        return false;
+    }
+    let Some(dir) = me.parent() else { return false };
+    let target = dir.join(STABLE_EXE);
+    // A window running from the stable name is closed by the new copy's
+    // `close_others`; until then its file is locked, so try for a few seconds.
+    let mut copied = false;
+    for _ in 0..10 {
+        if std::fs::copy(&me, &target).is_ok() {
+            copied = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if !copied {
+        return false;
+    }
+    std::process::Command::new(&target)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn adopt_stable_name() -> bool {
+    false
 }
 
 /// Older releases of this exe in its own folder: `AG_<version>.exe` with a
@@ -470,7 +522,16 @@ pub fn sweep_old_copies() {
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect();
-            let old = older_copies(names.iter().map(String::as_str), current_version());
+            // Running as the stable name, an `AG_` copy of this very version is
+            // the one that handed over to it; and `.old` is what an update left.
+            let as_stable = std::env::current_exe().ok().is_some_and(|me| {
+                me.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(STABLE_EXE))
+            });
+            let ceiling = if as_stable { format!("{}.1", current_version()) } else { current_version().to_string() };
+            let mut old = older_copies(names.iter().map(String::as_str), &ceiling);
+            old.extend(names.iter().map(String::as_str).filter(|n| {
+                n.eq_ignore_ascii_case(&format!("{STABLE_EXE}.old"))
+            }));
             if old.is_empty() {
                 return;
             }
