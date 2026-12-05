@@ -1,11 +1,10 @@
 name: Release
 
-# Push a tag `v<version>` (the version in Cargo.toml) and this builds the macOS
-# and Windows packages and publishes them as a GitHub Release:
-#   git tag v2.35.1 && git push origin v2.35.1
+# Releases are made on the Mac by tools/release.sh (a few minutes instead of
+# ten). This is the fallback, run by hand on an annotated tag that already
+# exists:  gh workflow run release.yml --ref v<version>
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write

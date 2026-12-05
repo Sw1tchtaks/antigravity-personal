@@ -5,14 +5,17 @@
 
 Готовые архивы для macOS (Apple Silicon) и Windows 10/11 x64 лежат в
 **Releases** репозитория. Инструкция для Windows — `windows/README.md`.
-Новый релиз выпускается аннотированным тегом с версией из `Cargo.toml`; текст
-тега — заметки к релизу, пара коротких строк:
+Релиз выпускается с Mac: поднимите версию в `Cargo.toml`, закоммитьте и
+запустите
 
 ```sh
-git tag -a v2.36.9 -m "- Что изменилось" && git push origin v2.36.9
+bash tools/release.sh "- Что изменилось"
 ```
 
-GitHub Actions сам прогонит тесты, соберёт обе версии и опубликует релиз.
+Скрипт прогонит тесты, соберёт macOS и Windows (через MinGW,
+`brew install mingw-w64`), поставит тег и опубликует релиз с этими строками в
+заметках — пара минут. Запасной путь — сборка на GitHub:
+`gh workflow run release.yml --ref v<версия>`.
 
 ## Собрать на своём Mac
 
@@ -34,7 +37,7 @@ bash macos/build.command
 ```
 
 Первая сборка скачает библиотеки и может занять несколько минут.
-Результат: **run/Antigravity-Personal-2.36.9-macos-arm64/Antigravity Personal.app**
+Результат: **run/Antigravity-Personal-2.36.10-macos-arm64/Antigravity Personal.app**
 и архив `.tar.gz` рядом. Если папка исходников называется `source`,
 результат окажется в соседнем `run`. Выходную папку можно задать переменной
 `AG_PERSONAL_OUT`. Приложение и его бинарник получают локальную ad-hoc подпись;
