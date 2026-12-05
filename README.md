@@ -1,14 +1,5 @@
 # Antigravity Personal — macOS и Windows
 
-Локальный вариант Antigravity Personal 2.36.7 для macOS 13+ на Apple Silicon.
-Управление открывается сразу, без активации. Из рабочего интерфейса удалены
-Telegram, донаты и обновления оригинала. Удалены клиент прокси автора,
-Telegram-коды и сбор идентификатора компьютера для их проверки.
-Закрытый код без лицензии: все права у автора (Sw1tchtaks), происхождение —
-в PROVENANCE.md. Условия для встроенного шрифта иконок Lucide/Feather (ISC/MIT)
-лежат в `assets/lucide-LICENSE.txt`: в macOS-сборке это THIRD-PARTY-NOTICES.txt,
-в Windows их выводит `AG_<версия>.exe --license`.
-Это не официальный выпуск.
 
 ## Готовые сборки
 
