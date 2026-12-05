@@ -18,16 +18,14 @@ BUNDLE="$OUT/Antigravity-Personal-${VERSION}-macos-arm64"
 APP="$BUNDLE/Antigravity Personal.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ag_unlocker"
-# The Lucide/Feather icon font is compiled into the binary (gui/theme.rs), and
-# its ISC/MIT terms require the notice to travel with every copy.
-cp assets/lucide-LICENSE.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+# The Lucide/Feather notice its ISC/MIT terms ask for is compiled into the
+# binary and printed by `ag_unlocker --license`; no file beside it.
+rm -f "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/PROVENANCE.md"
 cp macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # The adaptive icon (macOS 26+: light, dark, clear, tinted), compiled from
 # macos/AppIcon.icon by tools/make_icons.sh. Older systems use the .icns.
 cp macos/Assets.car "$APP/Contents/Resources/Assets.car"
-cp PROVENANCE.md "$APP/Contents/Resources/PROVENANCE.md"
-# Only the app goes out: the notices and PROVENANCE travel inside it, and
-# the terminal UI is the app's own `--tui`.
+# Only the app goes out; the terminal UI is the app's own `--tui`.
 rm -f "$BUNDLE/PROVENANCE.md" "$BUNDLE/README.md" "$BUNDLE/THIRD-PARTY-NOTICES.txt" \
     "$BUNDLE/Запустить.command" "$BUNDLE/Терминал.command"
 chmod +x "$APP/Contents/MacOS/ag_unlocker"

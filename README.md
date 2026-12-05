@@ -37,7 +37,7 @@ bash macos/build.command
 ```
 
 Первая сборка скачает библиотеки и может занять несколько минут.
-Результат: **run/Antigravity-Personal-2.36.12-macos-arm64/Antigravity Personal.app**
+Результат: **run/Antigravity-Personal-2.36.13-macos-arm64/Antigravity Personal.app**
 и архив `.tar.gz` рядом — в нём только приложение. Если папка исходников называется `source`,
 результат окажется в соседнем `run`. Выходную папку можно задать переменной
 `AG_PERSONAL_OUT`. Приложение и его бинарник получают локальную ad-hoc подпись;
