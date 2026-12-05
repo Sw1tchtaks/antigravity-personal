@@ -392,8 +392,16 @@ pub fn unsetenv(name: &str) -> bool {
     launchctl(&["unsetenv", name]).is_some_and(|o| o.status.success())
 }
 
-/// The value the login agent sets `name` to, read back from its plist.
-pub fn persisted_env(name: &str) -> Option<String> {
+/// Where a variable to be set at every login is kept: one file per name in the
+/// data dir. The background service sets them when it starts at login. They
+/// used to have a login agent of their own (`com.agunlocker.env`), which
+/// System Settings listed as a bare «launchctl».
+fn env_file(name: &str) -> PathBuf {
+    crate::dns_forwarder::log_dir().join(format!("launchd-env-{name}"))
+}
+
+/// The value the old login agent set `name` to, read back from its plist.
+fn legacy_persisted_env(name: &str) -> Option<String> {
     let text = fs::read_to_string(agent_plist_path(ENV_LABEL)).ok()?;
     let needle = format!("<string>{}</string>", xml_escape(name));
     let rest = &text[text.find(&needle)? + needle.len()..];
@@ -407,20 +415,28 @@ pub fn persisted_env(name: &str) -> Option<String> {
     (!v.trim().is_empty()).then_some(v)
 }
 
+/// The value `name` is set to at every login.
+pub fn persisted_env(name: &str) -> Option<String> {
+    fs::read_to_string(env_file(name))
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| legacy_persisted_env(name))
+}
+
 /// Sets `name` now and at every later login. Returns whether anything changed.
 pub fn persist_env(name: &str, value: &str) -> Result<bool, String> {
-    let plist = agent_plist(
-        ENV_LABEL,
-        &[
-            "/bin/launchctl".to_string(),
-            "setenv".to_string(),
-            name.to_string(),
-            value.to_string(),
-        ],
-        &[],
-        false,
-    );
-    let changed = agent_install(ENV_LABEL, &plist)?;
+    let file = env_file(name);
+    let changed = fs::read_to_string(&file).map_or(true, |old| old.trim() != value);
+    if changed {
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("не создать {}: {e}", dir.display()))?;
+        }
+        fs::write(&file, value).map_err(|e| format!("не записать {}: {e}", file.display()))?;
+    }
+    if agent_exists(ENV_LABEL) {
+        agent_remove(ENV_LABEL);
+    }
     let live = getenv(name).as_deref() == Some(value);
     if !live && !setenv(name, value) {
         return Err(format!("launchctl setenv {name} не удался"));
@@ -428,17 +444,46 @@ pub fn persist_env(name: &str, value: &str) -> Result<bool, String> {
     Ok(changed || !live)
 }
 
-/// Takes `name` off now and drops the login agent. Returns whether either was there.
+/// Takes `name` off now and for later logins. Returns whether it was there.
 pub fn unpersist_env(name: &str) -> bool {
-    let had_file = agent_exists(ENV_LABEL);
-    if had_file {
+    let had_agent = agent_exists(ENV_LABEL);
+    if had_agent {
         agent_remove(ENV_LABEL);
     }
+    let had_file = fs::remove_file(env_file(name)).is_ok();
     let had_live = getenv(name).is_some();
     if had_live {
         unsetenv(name);
     }
-    had_file || had_live
+    had_agent || had_file || had_live
+}
+
+/// The service's first step at login: the variables kept for every login,
+/// set at once, before the listener is up, as the old login agent did.
+pub fn restore_persisted_env(names: &[&str]) {
+    for name in names {
+        if let Some(v) = persisted_env(name) {
+            if getenv(name).as_deref() != Some(v.as_str()) {
+                setenv(name, &v);
+            }
+        }
+    }
+}
+
+/// Moves what the old `com.agunlocker.env` login agent set into the file the
+/// service reads, and removes the agent. Quiet when there is none.
+pub fn migrate_env_agent(names: &[&str]) {
+    if !agent_exists(ENV_LABEL) {
+        return;
+    }
+    for name in names {
+        if let Some(v) = legacy_persisted_env(name) {
+            if fs::write(env_file(name), &v).is_err() {
+                return;
+            }
+        }
+    }
+    agent_remove(ENV_LABEL);
 }
 
 #[cfg(test)]

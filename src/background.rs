@@ -1123,6 +1123,7 @@ mod unix_impl {
     /// nothing old.
     #[cfg(target_os = "macos")]
     pub fn migrate_legacy() {
+        crate::macos::migrate_env_agent(&[crate::endpoint::PROXY_ENV_VAR]);
         let old_watchdog = crate::macos::agent_exists(LEGACY_WATCHDOG_LABEL);
         let old_copy = !agent_runs(&installed_exe().display().to_string())
             && (is_enabled() || agent_runs(WATCHDOG_FLAG));

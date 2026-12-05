@@ -1281,6 +1281,9 @@ pub fn run() -> Result<(), String> {
 /// proxy environment variable, then serves the local proxy on 127.0.0.1:53129.
 pub fn run_proxy_service() -> Result<(), String> {
     log_proxy("служба обхода (локальный прокси) запущена");
+    // macOS: the variable Antigravity reads, set at login by the service itself.
+    #[cfg(target_os = "macos")]
+    crate::macos::restore_persisted_env(&[crate::endpoint::PROXY_ENV_VAR]);
     record_version();
     gate::note_started();
     thread::spawn(warm_forever);

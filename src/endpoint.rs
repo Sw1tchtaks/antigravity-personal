@@ -579,7 +579,7 @@ pub fn remove_proxy(url: &str, _ca_path: &str) -> Result<(), String> {
 
 // ---- macOS (S80): the launchd environment is the session manager. An app
 // started from the Dock or Finder inherits what `launchctl setenv` put there;
-// the `com.agunlocker.env` login agent sets it again after a reboot. Only
+// the background service sets it again at login (`macos::restore_persisted_env`). Only
 // `PROXY_ENV_VAR`, for the same reason as on Linux (D19).
 
 /// No build ever wrote the standard names on a Mac, so there is nothing
