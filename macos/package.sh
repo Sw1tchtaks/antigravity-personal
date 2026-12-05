@@ -15,6 +15,12 @@ else
 fi
 OUT="${AG_PERSONAL_OUT:-$OUT}"
 BUNDLE="$OUT/Antigravity-Personal-${VERSION}-macos-arm64"
+# Older builds out of the way, and none of them in Spotlight: every copy of the
+# app it finds is registered with LaunchServices, and Launchpad then shows the
+# icon of whichever one it picks - an old build's, after the icon changed.
+mkdir -p "$OUT"
+touch "$OUT/.metadata_never_index"
+find "$OUT" -maxdepth 1 -name 'Antigravity-Personal-*-macos-arm64*' ! -name "Antigravity-Personal-${VERSION}-macos-arm64*" -exec rm -rf {} +
 APP="$BUNDLE/Antigravity Personal.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ag_unlocker"
