@@ -655,17 +655,21 @@ mod unix_impl {
         install_dir().join("ag_proxy")
     }
 
-    /// macOS: the copy is an app bundle, so «Объекты входа» in System Settings
-    /// lists the service as «Antigravity Personal» with the app's icon, not as
-    /// a bare `ag_proxy` with a terminal icon.
+    /// macOS: «Объекты входа» in System Settings names a background item by
+    /// its executable's file name, so the service's copy carries the app's
+    /// name instead of `ag_proxy`. (The icon stays the generic one: macOS draws
+    /// an app's own only for a Developer ID signature.)
     #[cfg(target_os = "macos")]
     const SERVICE_BUNDLE: &str = "Antigravity Personal.app";
+    #[cfg(target_os = "macos")]
+    const SERVICE_EXE: &str = "Antigravity Personal";
 
     #[cfg(target_os = "macos")]
     pub fn installed_exe() -> PathBuf {
         install_dir()
             .join(SERVICE_BUNDLE)
-            .join("Contents/MacOS/ag_unlocker")
+            .join("Contents/MacOS")
+            .join(SERVICE_EXE)
     }
 
     /// The bare `ag_proxy` the agents ran before the copy became a bundle.
@@ -871,23 +875,21 @@ mod unix_impl {
                     return Err("копия приложения (ditto) не удалась".to_string());
                 }
                 let name = src.file_name().unwrap_or_default();
-                if name != "ag_unlocker" {
-                    let macos = fresh.join("Contents/MacOS");
-                    fs::rename(macos.join(name), macos.join("ag_unlocker"))
-                        .map_err(|e| format!("копия exe: {}", e))?;
-                }
+                let macos = fresh.join("Contents/MacOS");
+                fs::rename(macos.join(name), macos.join(SERVICE_EXE))
+                    .map_err(|e| format!("копия exe: {}", e))?;
             }
             None => {
                 let macos = fresh.join("Contents/MacOS");
                 fs::create_dir_all(&macos).map_err(|e| format!("копия exe: {}", e))?;
-                fs::copy(&src, macos.join("ag_unlocker")).map_err(|e| format!("копия exe: {}", e))?;
+                fs::copy(&src, macos.join(SERVICE_EXE)).map_err(|e| format!("копия exe: {}", e))?;
                 let _ = fs::write(
                     fresh.join("Contents/Info.plist"),
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                      <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
                      \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
                      <plist version=\"1.0\"><dict>\
-                     <key>CFBundleExecutable</key><string>ag_unlocker</string>\
+                     <key>CFBundleExecutable</key><string>Antigravity Personal</string>\
                      <key>CFBundleIdentifier</key><string>local.antigravity.personal</string>\
                      <key>CFBundleName</key><string>Antigravity Personal</string>\
                      <key>CFBundlePackageType</key><string>APPL</string>\
@@ -896,7 +898,7 @@ mod unix_impl {
             }
         }
         let _ = fs::set_permissions(
-            fresh.join("Contents/MacOS/ag_unlocker"),
+            fresh.join("Contents/MacOS").join(SERVICE_EXE),
             fs::Permissions::from_mode(0o755),
         );
         // A copy of a browser download keeps its quarantine flag, and launchd
@@ -1122,7 +1124,8 @@ mod unix_impl {
     #[cfg(target_os = "macos")]
     pub fn migrate_legacy() {
         let old_watchdog = crate::macos::agent_exists(LEGACY_WATCHDOG_LABEL);
-        let old_copy = agent_runs(&legacy_exe().display().to_string());
+        let old_copy = !agent_runs(&installed_exe().display().to_string())
+            && (is_enabled() || agent_runs(WATCHDOG_FLAG));
         if old_watchdog || old_copy {
             let _ = apply(is_enabled(), is_watchdog_enabled());
         }
