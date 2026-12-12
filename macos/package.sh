@@ -53,8 +53,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
-/usr/bin/codesign --force --sign - "$APP/Contents/MacOS/ag_unlocker"
-/usr/bin/codesign --force --sign - "$APP"
+# The rule macOS keeps beside a permission it was given («Управление
+# приложениями»). An ad-hoc signature's own one is the hash of this very build,
+# so the window, the service's copy and every new version each looked like
+# another program and took the tick off one another.
+RULE='-r=designated => identifier "local.antigravity.personal"'
+/usr/bin/codesign --force --sign - --identifier local.antigravity.personal "$RULE" "$APP/Contents/MacOS/ag_unlocker"
+/usr/bin/codesign --force --sign - "$RULE" "$APP"
 /usr/bin/codesign --verify --deep --strict --verbose "$APP"
 # The archive holds the .app alone; the updater looks for it at any depth.
 tar -C "$BUNDLE" -czf "$BUNDLE.tar.gz" "Antigravity Personal.app"

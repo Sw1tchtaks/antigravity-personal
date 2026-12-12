@@ -852,7 +852,20 @@ mod unix_impl {
         fs::create_dir_all(&dir).map_err(|e| format!("не создать {}: {}", dir.display(), e))?;
         // Spotlight and Launchpad must not list the service as a second app.
         let _ = fs::write(dir.join(".metadata_never_index"), b"");
-        if src == exe || same_contents(&src, &exe) {
+        if src == exe {
+            return Ok(false);
+        }
+        // The copy is signed anew, so its bytes are not the source's: what it
+        // was made from is kept beside it.
+        let made_from = dir.join("relay.source");
+        let source = {
+            use std::hash::{Hash, Hasher};
+            let bytes = fs::read(&src).map_err(|e| format!("копия exe: {}", e))?;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut h);
+            format!("{:016x}", h.finish())
+        };
+        if exe.is_file() && fs::read_to_string(&made_from).is_ok_and(|s| s == source) {
             return Ok(false);
         }
         let fresh = dir.join(".bundle.new");
@@ -904,6 +917,7 @@ mod unix_impl {
         // A copy of a browser download keeps its quarantine flag, and launchd
         // would then be refused the binary by Gatekeeper.
         crate::macos::strip_quarantine(&fresh);
+        crate::macos::sign_service_copy(&fresh, SERVICE_EXE)?;
         let target = dir.join(SERVICE_BUNDLE);
         let old = dir.join(".bundle.old");
         let _ = fs::remove_dir_all(&old);
@@ -916,11 +930,13 @@ mod unix_impl {
             return Err(format!("замена копии: {}", e));
         }
         let _ = fs::remove_dir_all(&old);
+        let _ = fs::write(&made_from, source);
         Ok(true)
     }
 
     /// Whether two files hold the same bytes. Unreadable counts as different, so
     /// the copy is attempted and says what went wrong.
+    #[cfg(not(target_os = "macos"))]
     fn same_contents(a: &std::path::Path, b: &std::path::Path) -> bool {
         match (fs::metadata(a), fs::metadata(b)) {
             (Ok(ma), Ok(mb)) if ma.len() == mb.len() => {}

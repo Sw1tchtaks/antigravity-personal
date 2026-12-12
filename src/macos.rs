@@ -188,6 +188,7 @@ pub fn bundle_needs_reseal(app: &Path) -> bool {
 /// hardened runtime the Electron shell gets JIT without the `allow-jit`
 /// entitlement at all. On success the fingerprint marker is refreshed.
 pub fn resign_bundle(app: &Path) -> Result<(), String> {
+    let by_hash = ruled_by_hash(app);
     let run = |preserve: bool| {
         let mut cmd = Command::new("/usr/bin/codesign");
         cmd.args(["--force", "--deep", "--sign", "-"]);
@@ -209,6 +210,9 @@ pub fn resign_bundle(app: &Path) -> Result<(), String> {
     };
     let res = res.and_then(|()| allow_updates(app));
     if res.is_ok() {
+        if by_hash {
+            let _ = fs::write(old_seal_marker(app), "");
+        }
         if let Some(fp) = seal_fingerprint(app) {
             let _ = fs::write(seal_marker_path(app), fp);
         }
@@ -216,10 +220,63 @@ pub fn resign_bundle(app: &Path) -> Result<(), String> {
     res
 }
 
-/// Whether the app around `inst` is sealed the old way, without
-/// `allow_updates`.
+/// Whether Antigravity around `inst` turns its own updates down: sealed the old
+/// way, without `allow_updates`, or sealed anew under a copy still running with
+/// the old signature.
 pub fn refuses_updates(inst: &Path) -> bool {
-    bundle_of(inst).is_some_and(|app| bundle_needs_reseal(&app))
+    bundle_of(inst).is_some_and(|app| bundle_needs_reseal(&app) || runs_old_seal(&app))
+}
+
+/// Written when a seal with a hash for a rule is replaced; see `runs_old_seal`.
+fn old_seal_marker(app: &Path) -> PathBuf {
+    seal_marker_path(app).with_extension("old")
+}
+
+/// Whether the running copy of `app` was started before its hash-ruled seal was
+/// replaced. The service replaces it without closing anything.
+fn runs_old_seal(app: &Path) -> bool {
+    let Some(age) = fs::metadata(old_seal_marker(app))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+    else {
+        return false;
+    };
+    let Some(exe) = main_executable(app) else {
+        return false;
+    };
+    let exe = app.join("Contents/MacOS").join(exe);
+    let Ok(out) = Command::new("/bin/ps").args(["-axo", "etime=,comm="]).output() else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().split_once(' '))
+        .filter(|(_, path)| Path::new(path.trim()) == exe)
+        .filter_map(|(etime, _)| etime_secs(etime))
+        .any(|up| up > age.as_secs())
+}
+
+/// `ps`'s `[[dd-]hh:]mm:ss` in seconds.
+fn etime_secs(s: &str) -> Option<u64> {
+    let (days, clock) = match s.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, s),
+    };
+    let mut secs = 0;
+    for part in clock.split(':') {
+        secs = secs * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(days * 86_400 + secs)
+}
+
+/// Whether the app's signature admits only this very build.
+fn ruled_by_hash(app: &Path) -> bool {
+    Command::new("/usr/bin/codesign")
+        .args(["-d", "-r-"])
+        .arg(app)
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("designated => cdhash"))
 }
 
 /// Seals the app around `inst` again, started anew so that the updater inside
@@ -227,6 +284,9 @@ pub fn refuses_updates(inst: &Path) -> bool {
 /// «Управление приложениями»; without it the settings are opened there.
 pub fn let_updates_in(inst: &Path) -> Result<(), String> {
     let app = bundle_of(inst).ok_or("приложение не найдено")?;
+    if !bundle_needs_reseal(&app) {
+        return crate::addons::restart_around(|| Ok(()));
+    }
     if crate::elevate::needs_root(inst) {
         let _ = Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")
@@ -261,6 +321,33 @@ fn allow_updates(app: &Path) -> Result<(), String> {
     } else {
         Err(format!(
             "codesign (обновления): {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Seals the service's copy of this app, whose executable goes by `exe`, under
+/// the same rule as the app itself (`macos/package.sh`). macOS keeps one
+/// permission for the two, by identifier; while the copy was a broken bundle
+/// with a hash of its own, the window and the service took «Управление
+/// приложениями» off each other.
+pub fn sign_service_copy(bundle: &Path, exe: &str) -> Result<(), String> {
+    const ID: &str = "local.antigravity.personal";
+    let _ = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", &format!("Set :CFBundleExecutable {exe}")])
+        .arg(bundle.join("Contents/Info.plist"))
+        .output();
+    let out = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-", "--identifier", ID])
+        .arg(format!("-r=designated => identifier \"{ID}\""))
+        .arg(bundle)
+        .output()
+        .map_err(|e| format!("codesign (служба) не запустился: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "codesign (служба): {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
@@ -567,6 +654,14 @@ mod tests {
         assert!(run(&["--verify", "--deep", "--strict", &app]).status.success());
         assert!(run(&["--verify", "-R", &format!("={rule}"), &update]).status.success());
         let _ = fs::remove_file(seal_marker_path(Path::new(&app)));
+    }
+
+    #[test]
+    fn ps_running_times_are_read() {
+        assert_eq!(etime_secs("00:07"), Some(7));
+        assert_eq!(etime_secs("02:01:05"), Some(7265));
+        assert_eq!(etime_secs("3-00:00:01"), Some(259_201));
+        assert_eq!(etime_secs("x"), None);
     }
 
     #[test]
