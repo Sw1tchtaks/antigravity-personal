@@ -432,6 +432,9 @@ pub static DNS_AI: crate::doh::Endpoint = crate::doh::Endpoint {
 /// the comparison - and are never used to answer the client.
 pub const REFERENCE_V4: &[&str] = &["8.8.8.8", "1.1.1.1"];
 
+/// The same servers' names over HTTPS, in the same order.
+const REFERENCE_DOH: &[&str] = &["dns.google", "cloudflare-dns.com"];
+
 /// Addresses the DPI on the ISP link injects instead of the real answer for
 /// some names (measured: both 1.1.1.1 and 8.8.8.8 return this pair for
 /// `example.com` and `chatgpt.com` over that link). A reference poisoned this
@@ -2114,11 +2117,24 @@ pub fn genuine_a(name: &str) -> Vec<Ipv4Addr> {
         }
     }
     let query = dns_client::build_query(&key, 0x7A7A);
-    let servers: Vec<Ipv4Addr> = REFERENCE_V4.iter().filter_map(|s| s.parse().ok()).collect();
-    let fresh = first_answer(&servers, GENUINE_BUDGET, move |server| {
-        dns_client::query_raw_via(&query, server, 0, GENUINE_BUDGET)
-            .map(|reply| public_v4_answers(&reply))
-            .unwrap_or_default()
+    // Each server twice, over plain DNS and over HTTPS. A VPN client built on
+    // sing-box takes every query to port 53 inside its tunnel for itself and
+    // answers with a made-up address (198.18.0.0/15) or with ours, whichever
+    // server was asked, and the `Vpn` route had nothing to dial while the
+    // tunnel itself worked (field report 2026-12-12, Throne).
+    let servers: Vec<(Ipv4Addr, Option<&'static str>)> = REFERENCE_V4
+        .iter()
+        .zip(REFERENCE_DOH)
+        .filter_map(|(ip, name)| Some((ip.parse().ok()?, *name)))
+        .flat_map(|(ip, name)| [(ip, None), (ip, Some(name))])
+        .collect();
+    let fresh = first_answer(&servers, GENUINE_BUDGET, move |(server, https)| {
+        match https {
+            None => dns_client::query_raw_via(&query, server, 0, GENUINE_BUDGET),
+            Some(host) => crate::update::doh_at(server, host, &query, GENUINE_BUDGET),
+        }
+        .map(|reply| public_v4_answers(&reply))
+        .unwrap_or_default()
     });
     if !fresh.is_empty() {
         if let Ok(mut guard) = CACHE.lock() {
@@ -2168,9 +2184,10 @@ fn public_v4_answers(reply: &[u8]) -> Vec<Ipv4Addr> {
 /// nothing usable does not end the wait - the others may still. The threads of
 /// the servers that lose the race finish on their own clock (`ask` is bounded
 /// by the caller) and their answers are dropped.
-fn first_answer<F>(servers: &[Ipv4Addr], budget: Duration, ask: F) -> Vec<Ipv4Addr>
+fn first_answer<S, F>(servers: &[S], budget: Duration, ask: F) -> Vec<Ipv4Addr>
 where
-    F: Fn(Ipv4Addr) -> Vec<Ipv4Addr> + Send + Sync + 'static,
+    S: Copy + Send + 'static,
+    F: Fn(S) -> Vec<Ipv4Addr> + Send + Sync + 'static,
 {
     let ask = std::sync::Arc::new(ask);
     let (tx, rx) = mpsc::channel();
@@ -3256,6 +3273,20 @@ mod tests {
 
     /// A server with nothing usable (a stub, a fake-IP answer filtered to
     /// nothing) must not end the wait while another may still answer.
+    /// Network: the HTTPS half alone finds Google.
+    #[test]
+    #[ignore]
+    fn the_reference_servers_answer_over_https() {
+        let query = dns_client::build_query("daily-cloudcode-pa.googleapis.com", 0x7A7A);
+        for (ip, host) in REFERENCE_V4.iter().zip(REFERENCE_DOH) {
+            let reply =
+                crate::update::doh_at(ip.parse().unwrap(), host, &query, GENUINE_BUDGET).unwrap();
+            let found = public_v4_answers(&reply);
+            println!("{host}: {found:?}");
+            assert!(!found.is_empty(), "{host}");
+        }
+    }
+
     #[test]
     fn genuine_lookup_waits_past_an_empty_answer() {
         let empty = ip("8.8.8.8");

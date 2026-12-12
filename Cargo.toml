@@ -1,6 +1,6 @@
 [package]
 name = "ag_unlocker"
-version = "2.37.1"
+version = "2.37.2"
 edition = "2021"
 description = "Personal Antigravity configuration tool for macOS"
 authors = ["Sw1tchtaks"]

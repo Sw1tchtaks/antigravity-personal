@@ -27,8 +27,12 @@ const REPO_ID: u64 = 1474615605;
 /// Passed to the new copy, followed by the path of the old one.
 pub const AFTER_UPDATE_FLAG: &str = "--after-update";
 
-/// How often a window left open asks again.
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often a window left open asks again, and how soon after no answer.
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The wait is counted by the clock on the wall in steps of this: a thread's
+/// sleep stands still while the computer sleeps, so an hour could last a day.
+const CHECK_TICK: Duration = Duration::from_secs(30);
 /// The first check waits for the window and the service to settle.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 const CONNECT_BUDGET: Duration = Duration::from_secs(10);
@@ -178,7 +182,9 @@ impl Updater {
             .spawn(move || {
                 std::thread::sleep(FIRST_CHECK_AFTER);
                 loop {
-                    if let Ok(Some(release)) = check() {
+                    let found = check();
+                    let wait = if found.is_ok() { CHECK_EVERY } else { RETRY_AFTER };
+                    if let Ok(Some(release)) = found {
                         if let Ok(mut p) = shared.lock() {
                             // Never interrupt an install, and never re-offer what
                             // already failed until a newer one appears.
@@ -193,7 +199,11 @@ impl Updater {
                             }
                         }
                     }
-                    std::thread::sleep(CHECK_EVERY);
+                    let asked = std::time::SystemTime::now();
+                    // `Err`: the clock was set back; ask rather than wait it out.
+                    while asked.elapsed().is_ok_and(|waited| waited < wait) {
+                        std::thread::sleep(CHECK_TICK);
+                    }
                 }
             });
         Self { phase }
@@ -623,8 +633,37 @@ fn request(host: &str, path: &str, accept: &str, limit: usize) -> Result<Respons
         }
     }
     let sock = sock.ok_or_else(|| format!("{host}: {last}"))?;
-    sock.set_read_timeout(Some(READ_BUDGET)).ok();
-    sock.set_write_timeout(Some(READ_BUDGET)).ok();
+    request_on(sock, host, path, accept, limit, READ_BUDGET)
+}
+
+/// DNS over HTTPS at a known address: the raw reply to `query`, over the
+/// default route.
+pub fn doh_at(
+    ip: std::net::Ipv4Addr,
+    host: &str,
+    query: &[u8],
+    budget: Duration,
+) -> Result<Vec<u8>, String> {
+    let sock = TcpStream::connect_timeout(&(ip, 443).into(), budget).map_err(|e| e.to_string())?;
+    let path = format!("/dns-query?dns={}", crate::doh::base64url(query));
+    let resp = request_on(sock, host, &path, "application/dns-message", 64 * 1024, budget)?;
+    if resp.status == 200 {
+        Ok(resp.body)
+    } else {
+        Err(format!("{host} ответил {}", resp.status))
+    }
+}
+
+fn request_on(
+    sock: TcpStream,
+    host: &str,
+    path: &str,
+    accept: &str,
+    limit: usize,
+    budget: Duration,
+) -> Result<Response, String> {
+    sock.set_read_timeout(Some(budget)).ok();
+    sock.set_write_timeout(Some(budget)).ok();
     let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
     let tls = rustls::ClientConnection::new(crate::proxy::probe_config(), name)
         .map_err(|e| e.to_string())?;

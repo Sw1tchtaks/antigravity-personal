@@ -163,7 +163,7 @@ fn tls_config(ip: IpAddr) -> Arc<ClientConfig> {
 }
 
 /// base64url without padding (RFC 4648 §5), which is what `?dns=` takes.
-fn base64url(data: &[u8]) -> String {
+pub fn base64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
