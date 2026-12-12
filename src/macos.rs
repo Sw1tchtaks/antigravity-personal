@@ -125,13 +125,19 @@ pub fn resign(path: &Path) -> Result<(), String> {
 fn seal_fingerprint(app: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(app.join("Contents").join("MacOS").join(main_executable(app)?)).ok()?;
-    Some(format!("{}:{}", m.len(), m.mtime_nsec()))
+    // The last part is the way we seal: raised when it changes, so that apps
+    // sealed the old way are sealed again. 2 = `allow_updates`.
+    Some(format!("{}:{}:2", m.len(), m.mtime_nsec()))
 }
 
-/// The CFBundleExecutable name, read straight from Info.plist with PlistBuddy.
 fn main_executable(app: &Path) -> Option<String> {
+    plist_value(app, "CFBundleExecutable")
+}
+
+/// One value, read straight from Info.plist with PlistBuddy.
+fn plist_value(app: &Path, key: &str) -> Option<String> {
     let out = Command::new("/usr/libexec/PlistBuddy")
-        .args(["-c", "Print :CFBundleExecutable"])
+        .args(["-c", &format!("Print :{key}")])
         .arg(app.join("Contents").join("Info.plist"))
         .output()
         .ok()?;
@@ -201,12 +207,41 @@ pub fn resign_bundle(app: &Path) -> Result<(), String> {
             Err(e) => Err(format!("codesign (бандл) не запустился: {e}")),
         },
     };
+    let res = res.and_then(|()| allow_updates(app));
     if res.is_ok() {
         if let Some(fp) = seal_fingerprint(app) {
             let _ = fs::write(seal_marker_path(app), fp);
         }
     }
     res
+}
+
+/// Signs the bundle's top level once more, with a designated requirement its
+/// own updates can meet.
+///
+/// Antigravity's updater (Squirrel) accepts a download only when it meets the
+/// requirement of the running copy. An ad-hoc signature's default one is "this
+/// very hash", which no update ever is: 2.40.0 was downloaded, the update
+/// button showed for a second and went away with «did not pass validation»
+/// (2026-12-12). The identifier alone is what both our seal and Google's own
+/// build satisfy; the download itself is still checked by its SHA-512. Not
+/// `--deep`: the helpers inside have identifiers of their own.
+fn allow_updates(app: &Path) -> Result<(), String> {
+    let id = plist_value(app, "CFBundleIdentifier").ok_or("в приложении нет идентификатора")?;
+    let out = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-", "--identifier", &id])
+        .arg(format!("-r=designated => identifier \"{id}\""))
+        .arg(app)
+        .output()
+        .map_err(|e| format!("codesign (обновления) не запустился: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "codesign (обновления): {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
 }
 
 /// Takes the quarantine flag off `path` (recursively for a directory). Best
@@ -489,6 +524,28 @@ pub fn migrate_env_agent(names: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live: patches and seals the copy of Antigravity.app at `AG_BUNDLE`, then
+    /// asks whether the untouched build at `AG_UPDATE` would be let in.
+    #[test]
+    #[ignore]
+    fn a_sealed_copy_accepts_an_update() {
+        let (Ok(app), Ok(update)) = (std::env::var("AG_BUNDLE"), std::env::var("AG_UPDATE")) else {
+            return;
+        };
+        let server = Path::new(&app).join("Contents/Resources/bin/language_server");
+        println!("{:?}", crate::patch_binary::repatch_if_needed(&server));
+        resign_bundle(Path::new(&app)).unwrap();
+        assert!(!bundle_needs_reseal(Path::new(&app)));
+        let run = |args: &[&str]| Command::new("/usr/bin/codesign").args(args).output().unwrap();
+        let said = run(&["-d", "-r-", &app]);
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        let rule = said.split("designated => ").nth(1).unwrap().trim();
+        println!("{rule}");
+        assert!(run(&["--verify", "--deep", "--strict", &app]).status.success());
+        assert!(run(&["--verify", "-R", &format!("={rule}"), &update]).status.success());
+        let _ = fs::remove_file(seal_marker_path(Path::new(&app)));
+    }
 
     #[test]
     fn macho_magics_are_recognised() {
