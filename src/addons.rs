@@ -334,7 +334,14 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Its installer: finds or downloads Node, registers the service, starts it.
 #[cfg(not(windows))]
 fn russian_on(_dir: &Path) -> String {
-    "sh ./install.sh --lang ru --no-mac-launcher".into()
+    let mut script = String::from("sh ./install.sh --lang ru --no-mac-launcher");
+    if cfg!(target_os = "macos") {
+        // It starts the service twice, through launchd and by itself, and two
+        // copies that come up together both stay. Ended, only launchd's own
+        // comes back.
+        script.push_str("; sleep 2; /usr/bin/pkill -f \"$PWD/src/daemon[.]mjs\"");
+    }
+    script
 }
 
 /// Through `cli.mjs` and not `install.sh --uninstall`: versions before 1.9 do

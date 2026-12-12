@@ -1404,11 +1404,13 @@ fn open_route(kind: routes::Kind, host: &str, port: u16) -> Option<Result<TcpStr
 /// them out in the wrong country. A per-program rule for Antigravity does not
 /// cover its traffic: the connection to Google is made by this service.
 pub fn vpn_rule_hint() -> String {
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+    // By program and not by domain: the exit's country is read from another
+    // site, so a rule for Google's names alone leaves the route refused.
+    let exe = std::env::current_exe().unwrap_or_default();
+    let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
     format!(
-        "Если в VPN-клиенте правила по программам, направьте в VPN службу {exe} или домен googleapis.com: к Google подключается она, а не сам Antigravity"
+        "Если в VPN-клиенте правила по программам, направьте в VPN программу {name} ({}): к Google подключается она, а не сам Antigravity",
+        exe.display()
     )
 }
 
