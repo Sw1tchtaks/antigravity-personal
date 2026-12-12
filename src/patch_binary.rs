@@ -614,19 +614,45 @@ fn repatch_with(bin_path: &Path, kill_locked: bool) -> RepatchOutcome {
         Err(e) => return RepatchOutcome::Failed(e),
     };
     let outcome = repatch_core(bin_path, kill_locked);
+    #[cfg(unix)]
+    let patched = matches!(outcome, RepatchOutcome::Repatched(_));
     // macOS: patching a Mach-O under `Resources` invalidates the *bundle's* own
     // signature (`_CodeSignature/CodeResources` seals that file by hash), which
     // Gatekeeper reports as "App is damaged" on the next launch - re-signing the
     // inner binary alone is not enough. Re-seal the bundle once the unlock patch
     // is in place. The Windows patch lock above stays held across this.
     #[cfg(target_os = "macos")]
-    {
-        reseal_bundle_after(bin_path, outcome)
+    let outcome = reseal_bundle_after(bin_path, outcome);
+    #[cfg(unix)]
+    if patched {
+        stop_old_server(bin_path);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        outcome
-    }
+    outcome
+}
+
+/// Ends the servers started from `bin_path` before it was patched.
+///
+/// Only Windows refuses to write over a running program. Here the write goes
+/// through and the old server runs on: Antigravity's own update opens the app
+/// at once, the patch came three seconds later, and the user was signed out
+/// with «not available in your location» (2026-12-12). The app starts its
+/// server again by itself.
+#[cfg(unix)]
+fn stop_old_server(bin_path: &Path) {
+    let path: String = bin_path
+        .to_string_lossy()
+        .chars()
+        .flat_map(|c| {
+            let plain = c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | ' ');
+            (!plain).then_some('\\').into_iter().chain([c])
+        })
+        .collect();
+    Command::new("pkill")
+        .args(["-f", &format!("^{path}( |$)")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok();
 }
 
 /// Re-seals a just-patched bundle when its own signature no longer verifies.
@@ -1594,5 +1620,25 @@ mod owner_app_tests {
         assert_eq!(owner_app(&agy), None);
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&lone).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_server_at_the_patched_path_is_stopped() {
+        use std::os::unix::process::CommandExt;
+        // Told apart by the path they were started under, as `ps` shows it.
+        let exe = std::env::temp_dir()
+            .join(format!("ag old server (x) {}", std::process::id()))
+            .join("language_server");
+        let spawn = |path: &Path| Command::new("/bin/sleep").arg0(path).arg("30").spawn().unwrap();
+        let mut old = spawn(&exe);
+        let mut other = spawn(&exe.with_file_name("language_server2"));
+        thread::sleep(Duration::from_millis(300));
+        stop_old_server(&exe);
+        thread::sleep(Duration::from_millis(500));
+        assert!(old.try_wait().unwrap().is_some());
+        assert!(other.try_wait().unwrap().is_none());
+        let _ = other.kill();
+        let _ = other.wait();
     }
 }

@@ -1927,7 +1927,16 @@ mod tests {
         );
 
         drop(listener);
-        assert!(!answers_at(addr), "a closed port must not answer");
+        // The tests beside this one may be handed the port just freed, so a few
+        // fresh ones are tried. A check that always says yes still fails.
+        let closed = !answers_at(addr)
+            || (0..5).any(|_| {
+                let l = TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
+                let addr = l.local_addr().expect("addr");
+                drop(l);
+                !answers_at(addr)
+            });
+        assert!(closed, "a closed port must not answer");
     }
 
     /// And it must keep looking for the whole budget rather than deciding on one
