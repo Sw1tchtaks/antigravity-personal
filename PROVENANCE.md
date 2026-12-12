@@ -1,7 +1,7 @@
 # Происхождение
 
 Репозиторий проекта Antigravity Personal:
-https://github.com/Sw1tchtaks/antigravity-personal
+https://github.com/shiniru02/AntigravityPersonal
 
 Версия: 2.37.9.
 Сборки для macOS arm64 и Windows x64.

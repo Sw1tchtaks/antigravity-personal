@@ -41,12 +41,12 @@ fn main() {
         res.set("LegalCopyright", "Sw1tchtaks");
         res.set(
             "LegalTrademarks",
-            "Antigravity Personal (c) 2026 Sw1tchtaks - github.com/Sw1tchtaks/antigravity-personal",
+            "Antigravity Personal (c) 2026 Sw1tchtaks - github.com/shiniru02/AntigravityPersonal",
         );
         res.set(
             "Comments",
             "Antigravity Personal (c) 2026 Sw1tchtaks. \
-             Repo: github.com/Sw1tchtaks/antigravity-personal.",
+             Repo: github.com/shiniru02/AntigravityPersonal.",
         );
         res.set("FileVersion", &version);
         res.set("ProductVersion", &version);

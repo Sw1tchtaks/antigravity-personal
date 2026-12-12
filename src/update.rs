@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 
-/// Where releases come from: the numeric id of antigravity-personal. It survives
+/// Where releases come from: the numeric id of AntigravityPersonal. It survives
 /// renames of the account or the repository, and nobody who later takes the old
 /// name can answer for it.
 const REPO_ID: u64 = 1474615605;

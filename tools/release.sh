@@ -4,7 +4,7 @@
 # Версия — из Cargo.toml; каждая строка аргументов — строка заметок к релизу.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-REPO=Sw1tchtaks/antigravity-personal
+REPO=shiniru02/AntigravityPersonal
 VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 TAG="v$VERSION"
 [ $# -gt 0 ] || { echo 'Нужны заметки: bash tools/release.sh "- Что изменилось"' >&2; exit 1; }
