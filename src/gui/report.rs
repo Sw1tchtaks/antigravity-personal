@@ -44,6 +44,9 @@ pub fn build(status: Option<&Status>, view: &View) -> String {
         }
     }
 
+    let _ = writeln!(out, "\n— Дополнения");
+    out.push_str(&crate::addons::diagnosis());
+
     let _ = writeln!(out, "\n— Antigravity (его собственные логи)");
     match view.answered {
         Some(a) => {

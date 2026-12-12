@@ -121,16 +121,17 @@ impl Addon {
     pub fn row(self) -> Row {
         Row {
             on: self.is_on(),
-            // The limits panel updates itself, from its own window.
-            outdated: self == Addon::Russian
-                && self
-                    .installed_version()
-                    .is_some_and(|v| crate::update::newer(&v, LANGPACK_VERSION)),
+            // The limits panel has an updater of its own, but a copy too old
+            // for this Antigravity draws nothing to reach it through: 1.6.2 and
+            // older do not see the window of 2.40 (2026-12-12).
+            outdated: self
+                .installed_version()
+                .is_some_and(|v| crate::update::newer(&v, self.source().0)),
         }
     }
 
-    /// Puts the add-on the way the switch says. On also brings an older copy of
-    /// the language pack to the pinned version.
+    /// Puts the add-on the way the switch says. On also brings an older copy to
+    /// the pinned version.
     pub fn set(self, on: bool) -> Result<(), String> {
         match (self, on) {
             (Addon::Russian, true) => {
@@ -155,7 +156,7 @@ impl Addon {
                 })
             }
             (Addon::Limits, true) => {
-                if self.installed_version().is_none() {
+                if self.installed_version().is_none() || self.row().outdated {
                     self.fetch()?;
                 }
                 self.switch_plugin(true)
@@ -213,6 +214,71 @@ impl Addon {
         let _ = std::fs::remove_dir_all(&work);
         result
     }
+}
+
+/// What the report says of the add-ons: enough to tell an old copy, a missing
+/// flag and a plugin that does not start from one another.
+pub fn diagnosis() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for addon in Addon::ALL {
+        let version = addon.installed_version().unwrap_or_else(|| "не установлено".into());
+        let state = if addon.is_on() { "включено" } else { "выключено" };
+        let _ = writeln!(out, "{}: {state}, {version}", addon.title());
+    }
+    #[cfg(windows)]
+    let data = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+    #[cfg(not(windows))]
+    let data = home().join("Library/Application Support");
+    let port = std::fs::read_to_string(data.join("Antigravity").join("DevToolsActivePort"))
+        .ok()
+        .and_then(|t| t.lines().next()?.trim().parse::<u16>().ok());
+    match port.and_then(|p| Some((debug_port(p, "/json/version")?, debug_port(p, "/json/list")?))) {
+        None => out.push_str("Порт отладки Antigravity закрыт: он не запущен или запущен без параметра\n"),
+        Some((version, list)) => {
+            let text = |v: &serde_json::Value, key: &str| {
+                v.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+            };
+            let agent = text(&version, "User-Agent");
+            let app = agent.split(' ').find(|w| w.to_lowercase().starts_with("antigravity/"));
+            let _ = writeln!(out, "Порт отладки открыт, {}", app.unwrap_or("версия неизвестна"));
+            for page in list.as_array().into_iter().flatten() {
+                // Up to the query: that is where the access tokens are.
+                let url = text(page, "url");
+                let url: String = url.split('?').next().unwrap_or_default().chars().take(60).collect();
+                let _ = writeln!(out, "  {} {url}", text(page, "type"));
+            }
+        }
+    }
+    let log = home().join(".gemini/antigravity/sidecar_data/usage-monitor/panel/logs/sidecar.log");
+    match std::fs::read(&log) {
+        Err(_) => out.push_str("Плагин лимитов ещё не запускался\n"),
+        Ok(bytes) => {
+            out.push_str("Журнал плагина лимитов:\n");
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            for line in &lines[lines.len().saturating_sub(15)..] {
+                let _ = writeln!(out, "  {}", line.chars().take(200).collect::<String>());
+            }
+        }
+    }
+    out
+}
+
+/// One answer of Antigravity's debugging port.
+fn debug_port(port: u16, path: &str) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+    let wait = Duration::from_millis(700);
+    let mut sock =
+        std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), wait).ok()?;
+    sock.set_read_timeout(Some(wait)).ok()?;
+    write!(sock, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut got = Vec::new();
+    // The server may keep the line open; what came before the pause is enough.
+    let _ = sock.take(1024 * 1024).read_to_end(&mut got);
+    let text = String::from_utf8_lossy(&got);
+    let body = text.split_once("\r\n\r\n")?.1;
+    serde_json::Deserializer::from_str(body).into_iter().next()?.ok()
 }
 
 /// Does `step` with Antigravity closed, if it was running, and opens it again
@@ -645,6 +711,8 @@ mod tests {
         let addon = if name == "limits" { Addon::Limits } else { Addon::Russian };
         addon.set(state == "on").unwrap();
         assert_eq!(addon.is_on(), state == "on");
+        std::thread::sleep(Duration::from_secs(20));
+        println!("{}", diagnosis());
     }
 
     /// Network: what the pinned addresses serve is what was checked.
