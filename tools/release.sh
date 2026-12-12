@@ -28,6 +28,9 @@ rustup target add x86_64-pc-windows-gnu >/dev/null 2>&1 || true
 cargo build --locked --release --target x86_64-pc-windows-gnu -q
 OUT=run/windows-$VERSION
 rm -rf "$OUT" && mkdir -p "$OUT"
+# Without this section the exe has no icon, name or version in Windows.
+x86_64-w64-mingw32-objdump -h target/x86_64-pc-windows-gnu/release/ag_unlocker.exe | grep -q '\.rsrc' \
+    || { echo "В exe нет ресурсов (иконка, версия)" >&2; exit 1; }
 cp target/x86_64-pc-windows-gnu/release/ag_unlocker.exe "$OUT/AntigravityPersonal.exe"
 
 echo "== $TAG"

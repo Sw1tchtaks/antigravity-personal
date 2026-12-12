@@ -4,6 +4,7 @@ use std::env;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=icon.ico");
     println!("cargo:rerun-if-env-changed=AG_FULL_VERSION");
 
     if let Ok(full_ver) = env::var("AG_FULL_VERSION") {
@@ -50,5 +51,14 @@ fn main() {
         res.set("FileVersion", &version);
         res.set("ProductVersion", &version);
         res.compile().unwrap();
+        // winres links the resources as a static library. Nothing refers to a
+        // symbol in it, so the MinGW linker drops it whole, and the exe comes
+        // out with no icon, name or version. The object itself is always kept.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+            println!(
+                "cargo:rustc-link-arg-bins={}/resource.o",
+                env::var("OUT_DIR").unwrap()
+            );
+        }
     }
 }
