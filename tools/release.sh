@@ -20,7 +20,7 @@ cargo test --locked --release -q >/dev/null 2>&1 || { echo 'Тесты не пр
 
 echo "== macOS"
 bash macos/build.command >/dev/null
-MAC="run/Antigravity-Personal-$VERSION-macos-arm64.tar.gz"
+MAC="run/Antigravity-Personal-$VERSION-macos-arm64.dmg"
 [ -f "$MAC" ] || { echo "нет $MAC" >&2; exit 1; }
 
 echo "== Windows"

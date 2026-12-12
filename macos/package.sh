@@ -61,6 +61,13 @@ RULE='-r=designated => identifier "local.antigravity.personal"'
 /usr/bin/codesign --force --sign - --identifier local.antigravity.personal "$RULE" "$APP/Contents/MacOS/ag_unlocker"
 /usr/bin/codesign --force --sign - "$RULE" "$APP"
 /usr/bin/codesign --verify --deep --strict --verbose "$APP"
-# The archive holds the .app alone; the updater looks for it at any depth.
-tar -C "$BUNDLE" -czf "$BUNDLE.tar.gz" "Antigravity Personal.app"
-printf '\nГотово: %s\nАрхив: %s.tar.gz\n' "$APP" "$BUNDLE"
+# The .dmg holds the .app and an Applications symlink for drag-and-drop install.
+DMG_STAGE=$(mktemp -d)
+trap 'rm -rf "$DMG_STAGE"' EXIT
+ditto "$APP" "$DMG_STAGE/Antigravity Personal.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+rm -f "$BUNDLE.tar.gz" "$BUNDLE.dmg"
+hdiutil create -volname "Antigravity Personal" -srcfolder "$DMG_STAGE" -ov -format UDZO "$BUNDLE.dmg" >/dev/null
+rm -rf "$DMG_STAGE"
+trap - EXIT
+printf '\nГотово: %s\nОбраз: %s.dmg\n' "$APP" "$BUNDLE"

@@ -86,11 +86,24 @@ impl Phase {
 /// names (`.github/workflows/release.yml`).
 pub fn asset_name(version: &str) -> Option<String> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some(format!("Antigravity-Personal-{version}-macos-arm64.tar.gz"))
+        Some(format!("Antigravity-Personal-{version}-macos-arm64.dmg"))
     } else if cfg!(all(windows, target_arch = "x86_64")) {
         Some(STABLE_EXE.to_string())
     } else {
         None
+    }
+}
+
+fn candidate_asset_names(version: &str) -> Vec<String> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        vec![
+            format!("Antigravity-Personal-{version}-macos-arm64.dmg"),
+            format!("Antigravity-Personal-{version}-macos-arm64.tar.gz"),
+        ]
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        vec![STABLE_EXE.to_string()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -126,12 +139,14 @@ pub fn parse_latest(json: &str) -> Option<Release> {
         return None;
     }
     let version = v.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
-    let wanted = asset_name(&version)?;
-    let asset = v
-        .get("assets")?
-        .as_array()?
-        .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(wanted.as_str()))?;
+    let candidates = candidate_asset_names(&version);
+    let assets = v.get("assets")?.as_array()?;
+    let (wanted, asset) = candidates.into_iter().find_map(|name| {
+        assets
+            .iter()
+            .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
+            .map(|a| (name, a))
+    })?;
     let url = asset.get("browser_download_url")?.as_str()?.to_string();
     let sha256 = asset
         .get("digest")?
@@ -304,19 +319,8 @@ fn install_bytes(release: &Release, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(&work).map_err(|e| format!("временная папка: {e}"))?;
     let result = (|| {
         let archive = work.join(&release.asset);
-        std::fs::write(&archive, bytes).map_err(|e| format!("запись архива: {e}"))?;
-        let ok = Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&work)
-            .status()
-            .map_err(|e| format!("распаковка: {e}"))?
-            .success();
-        if !ok {
-            return Err("архив не распаковался".to_string());
-        }
-        let fresh = find_app(&work).ok_or("в архиве нет приложения")?;
+        std::fs::write(&archive, bytes).map_err(|e| format!("запись образа: {e}"))?;
+        let fresh = extract_app(&archive, &work)?;
         // The new build has to say it is the version it was downloaded as.
         let exe = fresh.join("Contents/MacOS/ag_unlocker");
         let said = Command::new(&exe)
@@ -364,16 +368,96 @@ fn install_bytes(release: &Release, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+struct DetachGuard(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for DetachGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.0)
+            .output();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn extract_app(archive: &Path, work: &Path) -> Result<PathBuf, String> {
+    use std::process::Command;
+    let is_dmg = archive
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dmg"));
+    if is_dmg {
+        let mount = work.join("mount");
+        let unpack = work.join("unpack");
+        std::fs::create_dir_all(&mount).map_err(|e| format!("точка монтирования: {e}"))?;
+        std::fs::create_dir_all(&unpack).map_err(|e| format!("временная папка: {e}"))?;
+        let ok = Command::new("/usr/bin/hdiutil")
+            .arg("attach")
+            .arg(archive)
+            .args(["-nobrowse", "-readonly", "-mountpoint"])
+            .arg(&mount)
+            .output()
+            .map_err(|e| format!("открытие .dmg: {e}"))?
+            .status
+            .success();
+        if !ok {
+            return Err("образ .dmg не открылся".to_string());
+        }
+        let _detach = DetachGuard(mount.clone());
+        let mounted_app = find_app(&mount).ok_or("в образе .dmg нет приложения")?;
+        let app_name = mounted_app
+            .file_name()
+            .ok_or("нет имени приложения")?;
+        let copied = unpack.join(app_name);
+        let copy_ok = Command::new("/usr/bin/ditto")
+            .arg(&mounted_app)
+            .arg(&copied)
+            .status()
+            .map_err(|e| format!("копирование из .dmg: {e}"))?
+            .success();
+        if !copy_ok {
+            return Err("не удалось скопировать приложение из .dmg".to_string());
+        }
+        return Ok(copied);
+    }
+
+    let unpack = work.join("unpack");
+    std::fs::create_dir_all(&unpack).map_err(|e| format!("временная папка: {e}"))?;
+    let ok = Command::new("/usr/bin/tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(&unpack)
+        .status()
+        .map_err(|e| format!("распаковка: {e}"))?
+        .success();
+    if !ok {
+        return Err("архив не распаковался".to_string());
+    }
+    find_app(&unpack).ok_or_else(|| "в архиве нет приложения".to_string())
+}
+
+#[cfg(target_os = "macos")]
 fn find_app(dir: &Path) -> Option<PathBuf> {
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+    let mut subdirs = Vec::new();
+    for entry in entries {
+        let Ok(ft) = entry.file_type() else { continue };
+        // Never follow symlinks (e.g. `Applications -> /Applications` inside a .dmg).
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "app") {
             return Some(path);
         }
-        if path.is_dir() {
-            if let Some(found) = find_app(&path) {
-                return Some(found);
-            }
+        if ft.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_app(&sub) {
+            return Some(found);
         }
     }
     None
@@ -795,6 +879,33 @@ mod tests {
         assert_eq!(r.sha256, "ab".repeat(32));
         assert!(parse_latest(&release_json("")).is_none(), "no digest, no install");
         assert!(parse_latest(&release_json("sha256:1234")).is_none());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn macos_update_falls_back_to_tar_gz_and_find_app_skips_symlinks() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let v = "9.9.9";
+        let tar_name = format!("Antigravity-Personal-{v}-macos-arm64.tar.gz");
+        let json = format!(
+            r#"{{"tag_name":"v{v}","draft":false,"prerelease":false,"assets":[
+                {{"name":"{tar_name}","browser_download_url":"https://github.com/x/r/releases/download/v{v}/{tar_name}","digest":"{digest}"}}
+            ]}}"#
+        );
+        let rel = parse_latest(&json).expect("tar.gz fallback");
+        assert_eq!(rel.asset, tar_name);
+
+        let root = std::env::temp_dir().join(format!("agp-find-app-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let apps_target = root.join("AppsTarget");
+        let dmg_mount = root.join("Mount");
+        std::fs::create_dir_all(apps_target.join("Foreign.app/Contents")).unwrap();
+        std::fs::create_dir_all(dmg_mount.join("Antigravity Personal.app/Contents")).unwrap();
+        std::os::unix::fs::symlink(&apps_target, dmg_mount.join("Applications")).unwrap();
+
+        let found = find_app(&dmg_mount).expect("app in mount");
+        assert_eq!(found.file_name().and_then(|n| n.to_str()), Some("Antigravity Personal.app"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
