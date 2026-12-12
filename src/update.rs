@@ -569,7 +569,7 @@ pub fn sweep_old_copies() {}
 
 /// GET over HTTPS with redirects (GitHub sends assets to its CDN), `limit`
 /// bytes at most.
-fn get(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
+pub fn get(url: &str, accept: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _ in 0..5 {
         let (host, path) = split_url(&url).ok_or_else(|| format!("не https-адрес: {url}"))?;

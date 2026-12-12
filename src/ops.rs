@@ -31,6 +31,7 @@
 //! both drive the same image name, and two patch runs race the same files. A
 //! second worker would interleave them into a half-installed state.
 
+use crate::addons::Addon;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -228,6 +229,8 @@ pub struct Status {
     /// at all. Reported, never acted on: the stand-down decision is still the
     /// client's (D13, P34).
     pub relay_egress: Option<crate::egress::ClientEgress>,
+    /// In the order of `Addon::ALL`.
+    pub addons: [crate::addons::Row; 2],
 }
 
 impl Status {
@@ -332,6 +335,7 @@ pub enum Cmd {
     ForgetPath(PathBuf),
     /// The «Пропатчить» button of one install row.
     PatchInstall(PathBuf),
+    SetAddon(Addon, bool),
     SetOwnProxy { text: String, enable: bool },
     SetCustomDns(String),
     SetProvider(String, bool),
@@ -643,6 +647,23 @@ fn run_worker(
                     ctx.log(Level::Warn, format!("{}: патч не записан, см. выше", label));
                 }
                 push_status(&mut ctx, Scan::Deep);
+                ctx.busy(None);
+            }
+            Cmd::SetAddon(addon, on) => {
+                ctx.busy(Some(addon.title()));
+                let title = addon.title();
+                ctx.log(Level::Step, format!("{title}: {}", if on { "включаю" } else { "выключаю" }));
+                match addon.set(on) {
+                    Ok(()) => ctx.log(
+                        Level::Ok,
+                        format!(
+                            "{title}: {}. Перезапустите Antigravity.",
+                            if on { "включено" } else { "выключено" }
+                        ),
+                    ),
+                    Err(e) => ctx.log(Level::Err, format!("{title}: не получилось — {e}")),
+                }
+                push_status(&mut ctx, Scan::System);
                 ctx.busy(None);
             }
             Cmd::ForgetPath(p) => {
@@ -1032,6 +1053,7 @@ fn read_status(ctx: &mut Ctx, deep: bool) -> Status {
     };
 
     Status {
+        addons: Addon::ALL.map(Addon::row),
         admin,
         client_patch,
         watchdog,
@@ -2741,6 +2763,7 @@ mod tests {
             rules: false,
             providers: Vec::new(),
             relay_egress: None,
+            addons: Default::default(),
         }
     }
 

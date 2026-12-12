@@ -1,6 +1,6 @@
 [package]
 name = "ag_unlocker"
-version = "2.36.18"
+version = "2.37.0"
 edition = "2021"
 description = "Personal Antigravity configuration tool for macOS"
 authors = ["Sw1tchtaks"]
@@ -11,7 +11,8 @@ sha2 = "0.10"
 hex = "0.4"
 regex = "1.10"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# Key order kept: `addons` rewrites a config file that belongs to Antigravity.
+serde_json = { version = "1.0", features = ["preserve_order"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 webpki-roots = "1"
 # Reading the clipboard (right-click on the licence field pastes into it). Not a

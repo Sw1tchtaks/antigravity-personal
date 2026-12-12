@@ -1,5 +1,6 @@
 //! Native navigation and controls for the personal build.
 
+use crate::addons::Addon;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -595,7 +596,34 @@ fn integration(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     let rows = status.installs.clone();
+    let addons = status.addons.clone();
     integration_group(app, ui, "Antigravity", &rows);
+    ui.add_space(24.0);
+    section_title(ui, "Дополнения");
+    ui.separator();
+    for (index, (addon, row)) in Addon::ALL.into_iter().zip(addons).enumerate() {
+        if index > 0 {
+            ui.separator();
+        }
+        ui.push_id(addon.title(), |ui| addon_row(app, ui, addon, &row));
+    }
+}
+
+fn addon_row(app: &mut App, ui: &mut egui::Ui, addon: Addon, row: &crate::addons::Row) {
+    let enabled = !app.is_busy();
+    let mut on = row.on;
+    let mut update = false;
+    let flipped = widgets::switch_row(ui, &mut on, enabled, addon.title(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(addon.title()).on_hover_text(addon.hint());
+            if row.on && row.outdated {
+                update = widgets::command(ui, widgets::REFRESH, "Обновить", false, enabled).clicked();
+            }
+        });
+    });
+    if flipped || update {
+        app.worker.send(Cmd::SetAddon(addon, on));
+    }
 }
 
 fn integration_group(app: &mut App, ui: &mut egui::Ui, name: &str, rows: &[InstallRow]) {
