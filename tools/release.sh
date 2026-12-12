@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=shiniru02/AntigravityPersonal
-VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1 | sed 's/\.0$//')
 TAG="v$VERSION"
 [ $# -gt 0 ] || { echo 'Нужны заметки: bash tools/release.sh "- Что изменилось"' >&2; exit 1; }
 NOTES=$(printf '%s\n' "$@")
@@ -20,7 +20,7 @@ cargo test --locked --release -q >/dev/null 2>&1 || { echo 'Тесты не пр
 
 echo "== macOS"
 bash macos/build.command >/dev/null
-MAC="run/Antigravity-Personal-$VERSION-macos-arm64.dmg"
+MAC="run/AntigravityPersonal.dmg"
 [ -f "$MAC" ] || { echo "нет $MAC" >&2; exit 1; }
 
 echo "== Windows"

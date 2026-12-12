@@ -643,7 +643,7 @@ fn main() {
             "version" | "v"
         )
     }) {
-        println!("Antigravity Personal {}", env!("CARGO_PKG_VERSION"));
+        println!("Antigravity Personal {}", crate::update::current_version());
         return;
     }
     // The Lucide/Feather icon font is compiled in, and its ISC/MIT terms want
@@ -658,7 +658,7 @@ fn main() {
         println!(
             "Antigravity Personal {} (c) 2026 Sw1tchtaks. All rights reserved.\n\n\
              Third-party notices:\n\n{}",
-            env!("CARGO_PKG_VERSION"),
+            crate::update::current_version(),
             include_str!("../assets/lucide-LICENSE.txt")
         );
         return;

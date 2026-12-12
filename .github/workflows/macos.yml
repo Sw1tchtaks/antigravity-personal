@@ -39,6 +39,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Antigravity-Personal-macos-arm64
-          path: run/*.dmg
+          path: run/AntigravityPersonal.dmg
           if-no-files-found: error
           retention-days: 14

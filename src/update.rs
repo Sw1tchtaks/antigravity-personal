@@ -82,11 +82,13 @@ impl Phase {
     }
 }
 
+pub const STABLE_DMG: &str = "AntigravityPersonal.dmg";
+
 /// The asset of `version` built for this platform, by the release workflow's
 /// names (`.github/workflows/release.yml`).
-pub fn asset_name(version: &str) -> Option<String> {
+pub fn asset_name(_version: &str) -> Option<String> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some(format!("Antigravity-Personal-{version}-macos-arm64.dmg"))
+        Some(STABLE_DMG.to_string())
     } else if cfg!(all(windows, target_arch = "x86_64")) {
         Some(STABLE_EXE.to_string())
     } else {
@@ -97,6 +99,7 @@ pub fn asset_name(version: &str) -> Option<String> {
 fn candidate_asset_names(version: &str) -> Vec<String> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         vec![
+            STABLE_DMG.to_string(),
             format!("Antigravity-Personal-{version}-macos-arm64.dmg"),
             format!("Antigravity-Personal-{version}-macos-arm64.tar.gz"),
         ]
@@ -886,6 +889,14 @@ mod tests {
     fn macos_update_falls_back_to_tar_gz_and_find_app_skips_symlinks() {
         let digest = format!("sha256:{}", "ab".repeat(32));
         let v = "9.9.9";
+        let legacy_dmg = format!("Antigravity-Personal-{v}-macos-arm64.dmg");
+        let json_dmg = format!(
+            r#"{{"tag_name":"v{v}","draft":false,"prerelease":false,"assets":[
+                {{"name":"{legacy_dmg}","browser_download_url":"https://github.com/x/r/releases/download/v{v}/{legacy_dmg}","digest":"{digest}"}}
+            ]}}"#
+        );
+        assert_eq!(parse_latest(&json_dmg).expect("legacy dmg fallback").asset, legacy_dmg);
+
         let tar_name = format!("Antigravity-Personal-{v}-macos-arm64.tar.gz");
         let json = format!(
             r#"{{"tag_name":"v{v}","draft":false,"prerelease":false,"assets":[

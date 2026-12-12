@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1 | sed 's/\.0$//')
 BIN=target/aarch64-apple-darwin/release/ag_unlocker
 if [ ! -f "$BIN" ]; then
     echo 'Сначала выполните bash macos/build.command' >&2
@@ -62,12 +62,13 @@ RULE='-r=designated => identifier "local.antigravity.personal"'
 /usr/bin/codesign --force --sign - "$RULE" "$APP"
 /usr/bin/codesign --verify --deep --strict --verbose "$APP"
 # The .dmg holds the .app and an Applications symlink for drag-and-drop install.
+DMG="$OUT/AntigravityPersonal.dmg"
 DMG_STAGE=$(mktemp -d)
 trap 'rm -rf "$DMG_STAGE"' EXIT
 ditto "$APP" "$DMG_STAGE/Antigravity Personal.app"
 ln -s /Applications "$DMG_STAGE/Applications"
-rm -f "$BUNDLE.tar.gz" "$BUNDLE.dmg"
-hdiutil create -volname "Antigravity Personal" -srcfolder "$DMG_STAGE" -ov -format UDZO "$BUNDLE.dmg" >/dev/null
+rm -f "$OUT"/Antigravity-Personal-*.tar.gz "$OUT"/Antigravity-Personal-*.dmg "$DMG"
+hdiutil create -volname "Antigravity Personal" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$DMG_STAGE"
 trap - EXIT
-printf '\nГотово: %s\nОбраз: %s.dmg\n' "$APP" "$BUNDLE"
+printf '\nГотово: %s\nОбраз: %s\n' "$APP" "$DMG"

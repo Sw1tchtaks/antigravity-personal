@@ -7,14 +7,15 @@ fn main() {
     println!("cargo:rerun-if-changed=icon.ico");
     println!("cargo:rerun-if-env-changed=AG_FULL_VERSION");
 
-    if let Ok(full_ver) = env::var("AG_FULL_VERSION") {
-        let trimmed = full_ver.trim();
-        if !trimmed.is_empty() {
-            println!("cargo:rustc-env=AG_FULL_VERSION={}", trimmed);
-        }
-    }
-
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let display_ver = env::var("AG_FULL_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| version.strip_suffix(".0").map(str::to_string));
+    if let Some(full_ver) = display_ver {
+        println!("cargo:rustc-env=AG_FULL_VERSION={}", full_ver);
+    }
 
     // Private author-operated routes are never compiled in this build.
     println!("cargo::rustc-check-cfg=cfg(relay)");
