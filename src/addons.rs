@@ -9,6 +9,13 @@
 //! with a release of this program.
 //!
 //! Off undoes what on did and keeps the files: the next on needs no network.
+//!
+//! Both draw inside Antigravity's window through Chromium's debugging port,
+//! which Antigravity opens only when started with `DEBUG_PORT_FLAG`. So a
+//! switch also starts a running Antigravity again, and on Windows the limits
+//! switch writes the flag into its shortcuts. Without that the plugin was on
+//! and nothing appeared (2026-12-12); closing the window by hand does not help
+//! either, the program stays in the tray.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -39,6 +46,13 @@ const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monito
 const LIMITS_TREE: &str = "32dbcf03dc6c83802badaf15c212d3ad1b5a1a90204316edf2f41f53d7c846e5";
 const LIMITS_NAME: &str = "usage-monitor";
 
+pub const DEBUG_PORT_FLAG: &str = "--remote-debugging-port=0";
+
+/// Whether Antigravity has to be started with `DEBUG_PORT_FLAG`.
+pub fn need_debug_port() -> bool {
+    Addon::ALL.into_iter().any(Addon::is_on)
+}
+
 const ARCHIVE_LIMIT: usize = 64 * 1024 * 1024;
 /// The language pack fetches its own Node (~30 MB) when there is none.
 const INSTALL_LIMIT: Duration = Duration::from_secs(360);
@@ -57,11 +71,11 @@ impl Addon {
         match self {
             Addon::Russian => {
                 "Переводит Antigravity на русский. Стороннее дополнение antigravity-langpack, \
-                 работает отдельной фоновой службой."
+                 работает отдельной фоновой службой. Antigravity перезапустится."
             }
             Addon::Limits => {
                 "Остаток лимитов и расход токенов в окне Antigravity. Сторонний плагин \
-                 usage-monitor."
+                 usage-monitor. Antigravity перезапустится."
             }
         }
     }
@@ -124,20 +138,41 @@ impl Addon {
                     self.fetch()?;
                 }
                 let said = run_as_user(&self.dir(), &russian_on(&self.dir()))?;
-                self.expect(true, &said)
+                self.expect(true, &said)?;
+                restart_around(|| Ok(()))
             }
             (Addon::Russian, false) => {
                 let said = run_as_user(&self.dir(), &russian_off(&self.dir()))?;
-                self.expect(false, &said)
+                self.expect(false, &said)?;
+                restart_around(|| {
+                    // Its uninstaller takes the flag out of the shortcuts, and
+                    // the limits panel may still need it.
+                    #[cfg(windows)]
+                    if Addon::Limits.is_on() {
+                        flag_shortcuts(&Addon::Limits.dir(), true)?;
+                    }
+                    Ok(())
+                })
             }
             (Addon::Limits, true) => {
                 if self.installed_version().is_none() {
                     self.fetch()?;
                 }
-                write_plugin_enabled(true)
+                self.switch_plugin(true)
             }
-            (Addon::Limits, false) => write_plugin_enabled(false),
+            (Addon::Limits, false) => self.switch_plugin(false),
         }
+    }
+
+    /// Antigravity is closed first: it keeps `config.json` in memory and would
+    /// write its own copy over ours.
+    fn switch_plugin(self, on: bool) -> Result<(), String> {
+        restart_around(|| {
+            write_plugin_enabled(on)?;
+            #[cfg(windows)]
+            flag_shortcuts(&self.dir(), need_debug_port())?;
+            Ok(())
+        })
     }
 
     /// The scripts' own exit codes say little; whether the service is
@@ -177,6 +212,88 @@ impl Addon {
         })();
         let _ = std::fs::remove_dir_all(&work);
         result
+    }
+}
+
+/// Does `step` with Antigravity closed, if it was running, and opens it again
+/// whatever came of the step.
+fn restart_around(step: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let app = close_antigravity()?;
+    let done = step();
+    if let Some(app) = app {
+        crate::patch_binary::launch_app(&app)
+            .map_err(|e| format!("Antigravity закрыт и не открылся снова: {e}"))?;
+    }
+    done
+}
+
+/// Closes a running Antigravity and says where it was; `None` when it was not
+/// running.
+#[cfg(windows)]
+fn close_antigravity() -> Result<Option<PathBuf>, String> {
+    let find = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+                (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue | \
+                 Where-Object Path | Select-Object -First 1).Path";
+    let out = crate::utils::powershell(find).ok_or("PowerShell не ответил")?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let app = PathBuf::from(path);
+    crate::patch_binary::quit_app(&app);
+    // `taskkill` returns before the processes are gone, and a new copy started
+    // meanwhile hands itself over to the old one.
+    std::thread::sleep(Duration::from_secs(2));
+    Ok(Some(app))
+}
+
+#[cfg(target_os = "macos")]
+fn close_antigravity() -> Result<Option<PathBuf>, String> {
+    const BINARY: &str = "/Contents/MacOS/Antigravity";
+    let running = || -> Option<(String, PathBuf)> {
+        let out = Command::new("/bin/ps").args(["-axo", "pid=,comm="]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|line| {
+            let (pid, path) = line.trim().split_once(' ')?;
+            let app = path.trim().strip_suffix(BINARY)?;
+            app.ends_with("/Antigravity.app").then(|| (pid.to_string(), app.into()))
+        })
+    };
+    let Some((pid, app)) = running() else {
+        return Ok(None);
+    };
+    let _ = Command::new("/bin/kill").arg(&pid).status();
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(250));
+        if running().is_none() {
+            return Ok(Some(app));
+        }
+    }
+    Err("Antigravity не закрылся. Закройте его и переключите ещё раз".into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn close_antigravity() -> Result<Option<PathBuf>, String> {
+    Ok(None)
+}
+
+/// Adds `DEBUG_PORT_FLAG` to Antigravity's shortcuts and sign-in entry, or
+/// takes it out, with the plugin's own script for that.
+#[cfg(windows)]
+fn flag_shortcuts(plugin: &Path, on: bool) -> Result<(), String> {
+    let script = plugin.join(r"sidecars\panel\backend\launcher\windows-shortcut-provision.ps1");
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .env("AGY_LAUNCH_ENABLED", if on { "1" } else { "0" })
+        .env("AGY_LAUNCH_PRODUCT", "desktop");
+    let out = crate::utils::bounded_output(
+        crate::utils::no_window(&mut cmd),
+        Duration::from_secs(60),
+    );
+    if out.is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"ok\":true")) {
+        Ok(())
+    } else {
+        Err("не удалось изменить ярлыки Antigravity".into())
     }
 }
 
@@ -517,6 +634,17 @@ mod tests {
         let renamed = tree_digest(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(first != changed && changed != renamed);
+    }
+
+    /// Live: flips a switch on this machine. `AG_SWITCH=limits:on`.
+    #[test]
+    #[ignore]
+    fn flip_a_switch_here() {
+        let Ok(wanted) = std::env::var("AG_SWITCH") else { return };
+        let (name, state) = wanted.split_once(':').unwrap();
+        let addon = if name == "limits" { Addon::Limits } else { Addon::Russian };
+        addon.set(state == "on").unwrap();
+        assert_eq!(addon.is_on(), state == "on");
     }
 
     /// Network: what the pinned addresses serve is what was checked.

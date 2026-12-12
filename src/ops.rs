@@ -657,7 +657,7 @@ fn run_worker(
                     Ok(()) => ctx.log(
                         Level::Ok,
                         format!(
-                            "{title}: {}. Перезапустите Antigravity.",
+                            "{title}: {}.",
                             if on { "включено" } else { "выключено" }
                         ),
                     ),

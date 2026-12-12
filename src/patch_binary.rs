@@ -226,9 +226,14 @@ fn launch_in_user_session(app: &Path) -> std::io::Result<()> {
         .unwrap_or_default()
         .to_string_lossy()
         .replace('\'', "''");
+    let args = if crate::addons::need_debug_port() {
+        format!("-Argument '{}'", crate::addons::DEBUG_PORT_FLAG)
+    } else {
+        String::new()
+    };
     let script = format!(
         "$ErrorActionPreference='Stop'; $n='AG Personal Reopen'; \
-         $a=New-ScheduledTaskAction -Execute '{exe}' -WorkingDirectory '{dir}'; \
+         $a=New-ScheduledTaskAction -Execute '{exe}' {args} -WorkingDirectory '{dir}'; \
          $p=New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" \
               -LogonType Interactive -RunLevel Limited; \
          $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries \
@@ -276,6 +281,7 @@ pub fn launch_app(app: &Path) -> std::io::Result<()> {
         return launch_in_user_session(app);
     }
     Command::new(app)
+        .args(crate::addons::need_debug_port().then_some(crate::addons::DEBUG_PORT_FLAG))
         .current_dir(app.parent().unwrap_or(Path::new(".")))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -285,7 +291,22 @@ pub fn launch_app(app: &Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Starts the `.app` bundle `app`.
+#[cfg(target_os = "macos")]
+pub fn launch_app(app: &Path) -> std::io::Result<()> {
+    let mut cmd = Command::new("/usr/bin/open");
+    cmd.arg("-a").arg(app);
+    if crate::addons::need_debug_port() {
+        cmd.args(["--args", crate::addons::DEBUG_PORT_FLAG]);
+    }
+    if cmd.status()?.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("open"))
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 pub fn launch_app(_app: &Path) -> std::io::Result<()> {
     Ok(())
 }
