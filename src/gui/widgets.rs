@@ -6,7 +6,7 @@ use super::theme;
 
 // Glyphs from lucide-static 0.468.0, subset to these code points.
 pub const OVERVIEW: &str = "\u{e1c0}";
-pub const INTEGRATION: &str = "\u{e4fe}";
+pub const ADDONS: &str = "\u{e4fe}";
 pub const SETTINGS: &str = "\u{e244}";
 pub const LOG: &str = "\u{e10b}";
 pub const POWER: &str = "\u{e143}";

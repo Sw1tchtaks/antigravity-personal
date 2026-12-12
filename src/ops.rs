@@ -138,6 +138,9 @@ pub struct InstallRow {
     pub patched: Option<bool>,
     /// Added by hand through the pencil, rather than found by the scan.
     pub manual: bool,
+    /// macOS: patched and signed in the way that makes Antigravity turn its own
+    /// updates down (`macos::allow_updates`).
+    pub refuses_updates: bool,
 }
 
 /// What the VPN measurement found, as the indicator draws it.
@@ -336,6 +339,8 @@ pub enum Cmd {
     /// The «Пропатчить» button of one install row.
     PatchInstall(PathBuf),
     SetAddon(Addon, bool),
+    /// Signs the patched app so that its own updater works (macOS).
+    AllowUpdates(PathBuf),
     SetOwnProxy { text: String, enable: bool },
     SetCustomDns(String),
     SetProvider(String, bool),
@@ -646,6 +651,18 @@ fn run_worker(
                 if !patch_found(&mut ctx, vec![(label, p)]) {
                     ctx.log(Level::Warn, format!("{}: патч не записан, см. выше", label));
                 }
+                push_status(&mut ctx, Scan::Deep);
+                ctx.busy(None);
+            }
+            Cmd::AllowUpdates(path) => {
+                ctx.busy(Some("Обновления Antigravity"));
+                #[cfg(target_os = "macos")]
+                match crate::macos::let_updates_in(&path) {
+                    Ok(()) => ctx.log(Level::Ok, "Antigravity снова принимает свои обновления."),
+                    Err(e) => ctx.log(Level::Err, format!("Обновления Antigravity: {e}")),
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = path;
                 push_status(&mut ctx, Scan::Deep);
                 ctx.busy(None);
             }
@@ -1336,12 +1353,14 @@ fn collect_installs(
             Some((path, manual)) => InstallRow {
                 label,
                 patched: None,
+                refuses_updates: false,
                 manual,
                 path: Some(path),
             },
             None => InstallRow {
                 label,
                 patched: None,
+                refuses_updates: false,
                 manual: false,
                 path: None,
             },
@@ -1357,6 +1376,7 @@ fn collect_installs(
         rows.push(InstallRow {
             label: crate::install_label(&path),
             patched: None,
+            refuses_updates: false,
             manual: true,
             path: Some(path),
         });
@@ -1375,6 +1395,11 @@ fn collect_installs(
             };
         } else {
             row.patched = seen.get(&path).copied();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            row.refuses_updates =
+                row.patched == Some(true) && crate::macos::refuses_updates(&path);
         }
     }
     rows

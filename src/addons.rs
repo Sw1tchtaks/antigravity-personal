@@ -283,7 +283,7 @@ fn debug_port(port: u16, path: &str) -> Option<serde_json::Value> {
 
 /// Does `step` with Antigravity closed, if it was running, and opens it again
 /// whatever came of the step.
-fn restart_around(step: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub fn restart_around(step: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let app = close_antigravity()?;
     let done = step();
     if let Some(app) = app {

@@ -216,6 +216,28 @@ pub fn resign_bundle(app: &Path) -> Result<(), String> {
     res
 }
 
+/// Whether the app around `inst` is sealed the old way, without
+/// `allow_updates`.
+pub fn refuses_updates(inst: &Path) -> bool {
+    bundle_of(inst).is_some_and(|app| bundle_needs_reseal(&app))
+}
+
+/// Seals the app around `inst` again, started anew so that the updater inside
+/// reads the new signature. macOS lets a program change another one only with
+/// «Управление приложениями»; without it the settings are opened there.
+pub fn let_updates_in(inst: &Path) -> Result<(), String> {
+    let app = bundle_of(inst).ok_or("приложение не найдено")?;
+    if crate::elevate::needs_root(inst) {
+        let _ = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")
+            .status();
+        return Err("нужно разрешение macOS. Включите Antigravity Personal в открывшемся \
+                    списке «Управление приложениями» и нажмите кнопку ещё раз"
+            .into());
+    }
+    crate::addons::restart_around(|| resign_bundle(&app))
+}
+
 /// Signs the bundle's top level once more, with a designated requirement its
 /// own updates can meet.
 ///

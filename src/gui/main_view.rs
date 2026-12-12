@@ -13,17 +13,25 @@ enum Page {
     #[default]
     Overview,
     Integration,
+    Addons,
     Settings,
     Log,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Overview, Self::Integration, Self::Settings, Self::Log];
+    const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Integration,
+        Self::Addons,
+        Self::Settings,
+        Self::Log,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Обзор",
             Self::Integration => "Интеграция",
+            Self::Addons => "Дополнения",
             Self::Settings => "Настройки",
             Self::Log => "Журнал",
         }
@@ -32,7 +40,8 @@ impl Page {
     fn icon(self) -> &'static str {
         match self {
             Self::Overview => widgets::OVERVIEW,
-            Self::Integration => widgets::INTEGRATION,
+            Self::Integration => widgets::REPAIR,
+            Self::Addons => widgets::ADDONS,
             Self::Settings => widgets::SETTINGS,
             Self::Log => widgets::LOG,
         }
@@ -275,6 +284,10 @@ fn page_content(app: &mut App, ui: &mut egui::Ui) {
         Page::Integration => {
             title(app, ui, Page::Integration.label());
             integration(app, ui);
+        }
+        Page::Addons => {
+            title(app, ui, Page::Addons.label());
+            addons(app, ui);
         }
         Page::Settings => {
             title(app, ui, Page::Settings.label());
@@ -602,11 +615,15 @@ fn integration(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     let rows = status.installs.clone();
-    let addons = status.addons.clone();
     integration_group(app, ui, "Antigravity", &rows);
-    ui.add_space(24.0);
-    section_title(ui, "Дополнения");
-    ui.separator();
+}
+
+fn addons(app: &mut App, ui: &mut egui::Ui) {
+    let Some(status) = app.status.as_ref() else {
+        ui.add(egui::Spinner::new().size(16.0));
+        return;
+    };
+    let addons = status.addons.clone();
     for (index, (addon, row)) in Addon::ALL.into_iter().zip(addons).enumerate() {
         if index > 0 {
             ui.separator();
@@ -710,6 +727,17 @@ fn integration_row(app: &mut App, ui: &mut egui::Ui, row: &InstallRow) {
                     && widgets::command(ui, widgets::REPAIR, "Пропатчить", false, enabled).clicked()
                 {
                     app.worker.send(Cmd::PatchInstall(path.clone()));
+                }
+                if row.refuses_updates
+                    && widgets::command(ui, widgets::REPAIR, "Разрешить обновления", false, enabled)
+                        .on_hover_text(
+                            "Antigravity сейчас не примет свою новую версию: кнопка обновления \
+                             в нём сразу пропадает. Antigravity перезапустится, а macOS может \
+                             попросить разрешение «Управление приложениями».",
+                        )
+                        .clicked()
+                {
+                    app.worker.send(Cmd::AllowUpdates(path.clone()));
                 }
             }
             let (icon, text, color) = match (&row.path, row.patched) {
