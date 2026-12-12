@@ -19,8 +19,10 @@ use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 
-/// Where releases come from.
-pub const REPO: &str = "Sw1tchtaks/antigravity-personal";
+/// Where releases come from: the numeric id of antigravity-personal. It survives
+/// renames of the account or the repository, and nobody who later takes the old
+/// name can answer for it.
+const REPO_ID: u64 = 1474615605;
 
 /// Passed to the new copy, followed by the path of the old one.
 pub const AFTER_UPDATE_FLAG: &str = "--after-update";
@@ -150,7 +152,7 @@ pub fn parse_latest(json: &str) -> Option<Release> {
 /// and has an asset for this platform.
 pub fn check() -> Result<Option<Release>, String> {
     let body = get(
-        &format!("https://api.github.com/repos/{REPO}/releases/latest"),
+        &format!("https://api.github.com/repositories/{REPO_ID}/releases/latest"),
         "application/vnd.github+json",
         API_LIMIT,
     )?;
@@ -736,7 +738,7 @@ mod tests {
         format!(
             r#"{{"tag_name":"v{v}","draft":false,"prerelease":false,"assets":[
                 {{"name":"other.zip","browser_download_url":"https://github.com/x/other.zip","digest":"sha256:{d}"}},
-                {{"name":"{name}","browser_download_url":"https://github.com/{REPO}/releases/download/v{v}/{name}","digest":"{digest}"}}
+                {{"name":"{name}","browser_download_url":"https://github.com/x/antigravity-personal/releases/download/v{v}/{name}","digest":"{digest}"}}
             ]}}"#,
             d = "0".repeat(64)
         )
