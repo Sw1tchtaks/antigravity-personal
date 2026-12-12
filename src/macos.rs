@@ -126,8 +126,9 @@ fn seal_fingerprint(app: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(app.join("Contents").join("MacOS").join(main_executable(app)?)).ok()?;
     // The last part is the way we seal: raised when it changes, so that apps
-    // sealed the old way are sealed again. 2 = `allow_updates`.
-    Some(format!("{}:{}:2", m.len(), m.mtime_nsec()))
+    // sealed the old way are sealed again. 2 = `allow_updates`,
+    // 3 = `sign_installer`.
+    Some(format!("{}:{}:3", m.len(), m.mtime_nsec()))
 }
 
 fn main_executable(app: &Path) -> Option<String> {
@@ -189,6 +190,7 @@ pub fn bundle_needs_reseal(app: &Path) -> bool {
 /// entitlement at all. On success the fingerprint marker is refreshed.
 pub fn resign_bundle(app: &Path) -> Result<(), String> {
     let by_hash = ruled_by_hash(app);
+    sign_installer(app)?;
     let run = |preserve: bool| {
         let mut cmd = Command::new("/usr/bin/codesign");
         cmd.args(["--force", "--deep", "--sign", "-"]);
@@ -296,6 +298,21 @@ pub fn let_updates_in(inst: &Path) -> Result<(), String> {
             .into());
     }
     crate::addons::restart_around(|| resign_bundle(&app))
+}
+
+/// Signs ShipIt, the program that puts a downloaded update in place. It lies in
+/// Squirrel's `Resources`, where `--deep` does not look: it kept Google's
+/// signature, and macOS refused it the frameworks we had signed («different
+/// Team IDs»), so it died at start and the update was never installed.
+fn sign_installer(app: &Path) -> Result<(), String> {
+    let tool = app.join(
+        "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
+    );
+    if tool.is_file() {
+        resign(&tool)
+    } else {
+        Ok(())
+    }
 }
 
 /// Signs the bundle's top level once more, with a designated requirement its
@@ -653,6 +670,12 @@ mod tests {
         println!("{rule}");
         assert!(run(&["--verify", "--deep", "--strict", &app]).status.success());
         assert!(run(&["--verify", "-R", &format!("={rule}"), &update]).status.success());
+        // Started bare, ShipIt says what it lacks; unable to load it says nothing.
+        let shipit = Path::new(&app)
+            .join("Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt");
+        let out = Command::new(shipit).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("ShipIt quitting"), "{said}");
         let _ = fs::remove_file(seal_marker_path(Path::new(&app)));
     }
 
