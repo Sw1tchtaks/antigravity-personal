@@ -173,7 +173,9 @@ pub const LISTEN_PORT: u16 = 53;
 ///     not answer no longer leaves the gate names unresolvable; a gate
 ///     connection waits up to 25 s for a route instead of an instant 502.
 ///     Older rules (relay alone) are rewritten by «Включить всё».
-pub const RELAY_VERSION: u32 = 51;
+/// 52 = a route is judged by its first byte, not by accepting the connection:
+/// the ClientHello is offered to the next one while a silent one is waited for.
+pub const RELAY_VERSION: u32 = 52;
 
 /// Written where an unelevated relay can write and an unelevated unlocker can
 /// read. Absent means a relay from before versioning, i.e. older than anything.
@@ -228,7 +230,7 @@ const EGRESS_RETRY: Duration = Duration::from_secs(30);
 /// seconds because being late merely means a few minutes of the old, slightly
 /// longer route; it breaks nothing.
 const VPN_CHECK_EVERY: Duration = Duration::from_secs(4 * 60);
-const LOG_LIMIT_BYTES: u64 = 64 * 1024;
+const LOG_LIMIT_BYTES: u64 = 256 * 1024;
 
 /// Interface index, when it was learned, and how long that answer is good for.
 static EGRESS_CACHE: Mutex<Option<(u32, Instant, Duration)>> = Mutex::new(None);
@@ -316,8 +318,8 @@ fn stamp() -> String {
 }
 
 /// Best-effort logging: a background process with no console is otherwise
-/// impossible to diagnose. Truncated rather than rotated - nothing here is
-/// worth keeping across sessions.
+/// impossible to diagnose. Past the limit the older half goes; the newest lines
+/// always stay, because the window's journal shows them.
 ///
 /// Every line is stamped. Without it a log says what happened but never *when*,
 /// so a torn connection cannot be lined up against the error the user saw - which
@@ -339,7 +341,7 @@ fn log(line: &str) {
         fs::create_dir_all(dir).ok();
     }
     if fs::metadata(&path).map_or(false, |m| m.len() > LOG_LIMIT_BYTES) {
-        fs::remove_file(&path).ok();
+        drop_older_half(&path);
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         // One write per line. `writeln!` with arguments issues a write per
@@ -357,6 +359,22 @@ fn log(line: &str) {
         }
         f.write_all(entry.as_bytes()).ok();
     }
+}
+
+fn drop_older_half(path: &std::path::Path) {
+    static TRIM: Mutex<()> = Mutex::new(());
+    let _one = TRIM.lock();
+    let Ok(text) = fs::read(path) else { return };
+    // Another thread may have just done it.
+    if text.len() as u64 <= LOG_LIMIT_BYTES {
+        return;
+    }
+    let half = text.len() / 2;
+    let from = text[half..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(text.len(), |n| half + n + 1);
+    fs::write(path, &text[from..]).ok();
 }
 
 /// How long a line has to repeat within to be counted rather than written.
@@ -503,6 +521,18 @@ const ROUTE_PROBE_DEST: std::net::Ipv4Addr = std::net::Ipv4Addr::new(8, 8, 8, 8)
 /// How often the tunnel's exit country is re-read while a VPN stays up. A
 /// VPN client can switch servers without the route table noticing anything.
 const VPN_EXIT_EVERY: Duration = Duration::from_secs(30 * 60);
+/// ...and while the exit is unusable or unreadable. That is when the user is
+/// changing the VPN's server or rules, and at thirty minutes a corrected rule
+/// looked as if it had not helped (field report 2026-12-12).
+const VPN_EXIT_RETRY: Duration = Duration::from_secs(30);
+
+fn exit_check_every(exit: Option<bool>) -> Duration {
+    if exit == Some(true) {
+        VPN_EXIT_EVERY
+    } else {
+        VPN_EXIT_RETRY
+    }
+}
 
 /// The tunnel's exit country, as last measured; empty when unknown.
 static VPN_EXIT_COUNTRY: Mutex<String> = Mutex::new(String::new());
@@ -535,16 +565,32 @@ fn measure_vpn_exit() {
                 if let Ok(mut c) = VPN_EXIT_COUNTRY.lock() {
                     *c = country.clone();
                 }
+                // Re-read every half minute while unusable: said when it changes.
+                static SAID: Mutex<Option<(String, Option<bool>)>> = Mutex::new(None);
+                let now = (country.clone(), permitted);
+                let news = SAID.lock().map_or(true, |mut s| {
+                    let news = s.as_ref() != Some(&now);
+                    *s = Some(now);
+                    news
+                });
+                if !news {
+                    MEASURING_EXIT.store(false, Ordering::SeqCst);
+                    return;
+                }
                 log(&match permitted {
                     Some(true) => format!(
                         "VPN выходит в {} — его можно использовать как маршрут",
                         country
                     ),
                     Some(false) => format!(
-                        "VPN выходит в {} — там ошибка 400, этот маршрут не используется",
-                        country
+                        "VPN выходит в {} — там ошибка 400, этот маршрут не используется. {}",
+                        country,
+                        proxy::vpn_rule_hint()
                     ),
-                    None => "страну выхода VPN узнать не удалось".to_string(),
+                    None => format!(
+                        "страну выхода VPN узнать не удалось: соединение службы через него не проходит. {}",
+                        proxy::vpn_rule_hint()
+                    ),
                 });
             }
             MEASURING_EXIT.store(false, Ordering::SeqCst);
@@ -709,8 +755,19 @@ fn warm_forever() {
         if first_pass {
             first_pass = false;
             publish_state(false);
+            log(&format!(
+                "служба {}: VPN — {}; сторонние сервисы — {}; свой прокси — {}",
+                crate::update::current_version(),
+                match proxy::vpn_path() {
+                    Some(proxy::VpnPath::Tunnel) => "туннель".to_string(),
+                    Some(proxy::VpnPath::Proxy(up)) => format!("системный прокси {}", up.display()),
+                    None => "не найден".to_string(),
+                },
+                if crate::settings::third_party_allowed() { "вкл" } else { "выкл" },
+                if upstream::configured().is_some() { "есть" } else { "нет" },
+            ));
         }
-        if proxy::vpn_present() && since_exit_check >= VPN_EXIT_EVERY {
+        if proxy::vpn_present() && since_exit_check >= exit_check_every(proxy::vpn_exit()) {
             measure_vpn_exit();
             since_exit_check = Duration::ZERO;
         }
@@ -847,6 +904,9 @@ fn answer_log(hits: &[(std::path::PathBuf, ls_log::Tally)]) {
                     .as_deref()
                     .map_or_else(String::new, |h| format!(" ({h})"))
             ));
+        }
+        for e in &t.errors {
+            log(&format!("ошибка в Antigravity: {e}"));
         }
         refusals += t.refusals;
         answers += t.answers;

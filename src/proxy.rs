@@ -422,42 +422,20 @@ pub fn is_gate_host(host: &str) -> bool {
         || h == "aicode.googleapis.com"
 }
 
-/// Sends a gate host through the user's own proxy, when they gave us one and it
-/// is currently working. `Err` hands the client back untouched for the next
-/// route to try - nothing has been said to it yet.
+/// A connection to a gate host through the user's own proxy.
 ///
 /// Health is judged by the warm loop's probe, not by what happens here, with one
 /// exception: a proxy that will not even accept the `CONNECT` is unambiguously
-/// down and says so immediately. Everything subtler - accepting tunnels and
-/// cutting them at the handshake, which is exactly how the relay failed - is left
-/// to the probe, because "bytes moved" is not the same question as "it worked"
-/// and reading it that way once already let an outage run.
-fn try_own_proxy(mut client: TcpStream, host: &str, port: u16) -> Result<(), TcpStream> {
-    if port != 443 || !is_gate_host(host) || !upstream::available() {
-        return Err(client);
-    }
-    let Some(up) = upstream::configured() else {
-        return Err(client);
-    };
-    let upstream_sock = match upstream::open(&up, host, port, upstream::LIVE_OPEN_BUDGET) {
-        Ok(sock) => sock,
-        Err(why) => {
-            // The route's name, never its address: this log goes into the report
-            // users paste into a public chat, and the address carries their login
-            // and their server. The window shows which proxy it is.
-            crate::dns_forwarder::log_proxy(&format!("свой прокси: {}", why));
-            upstream::OWN.health.note(false);
-            return Err(client);
-        }
-    };
-    // Committed: from here the client is talking to Google through their proxy.
-    if client.write_all(RESP_ESTABLISHED).is_err() {
-        return Ok(());
-    }
-    routes::note_used(routes::Kind::Own);
-    crate::dns_forwarder::log_proxy(&format!("свой прокси -> {}", host));
-    splice(client, upstream_sock);
-    Ok(())
+/// down and says so immediately.
+fn open_own(host: &str, port: u16) -> Result<TcpStream, String> {
+    let up = upstream::configured()
+        .filter(|_| upstream::available())
+        .ok_or_else(|| "не настроен или отложен".to_string())?;
+    // The route's name, never its address, goes to the log: it ends up in the
+    // report users paste into a public chat, and the address carries their login.
+    upstream::open(&up, host, port, upstream::LIVE_OPEN_BUDGET).inspect_err(|_| {
+        upstream::OWN.health.note(false);
+    })
 }
 
 /// Longest the direct route may spend connecting to a gate host before the next
@@ -468,36 +446,6 @@ const DIRECT_OPEN_BUDGET: Duration = Duration::from_secs(4);
 /// short enough that an abandoned socket does not hold a thread for Windows'
 /// own 21 s per address.
 const TUNNEL_OPEN_BUDGET: Duration = Duration::from_secs(10);
-
-/// The direct route for a gate host: a plain tunnel to the address the relay's
-/// own pool substituted for the name, pinned to the ISP link while a VPN holds
-/// the default route (N25).
-///
-/// Not through the system resolver any more: with the loopback listener up
-/// (`loopback`) the system resolver answers a gate host with *our own* address,
-/// and a direct route that asked it would dial itself. The pool is in this
-/// process and knows the substituted address anyway - it is the answer it has
-/// been handing out all along.
-///
-/// A route like the others, not the floor under them: it fails *before* the
-/// `200` when nothing answers inside its budget, and hands the client back for
-/// the next route (I35). The old shape connected with the OS default timeout
-/// and answered 502, which cost a client 21 s per dead address and then nothing.
-fn try_direct(mut client: TcpStream, host: &str, port: u16) -> Result<(), TcpStream> {
-    let upstream = match connect_gate_direct(host, port, DIRECT_OPEN_BUDGET) {
-        Ok(sock) => sock,
-        Err(why) => {
-            crate::dns_forwarder::log_proxy(&format!("напрямую {}: {}", host, why));
-            return Err(client);
-        }
-    };
-    if client.write_all(RESP_ESTABLISHED).is_err() {
-        return Ok(());
-    }
-    routes::note_used(routes::Kind::Direct);
-    splice(client, upstream);
-    Ok(())
-}
 
 /// The substituted address of a gate host, from the provider pool, and the
 /// interface to reach it through.
@@ -520,6 +468,10 @@ fn gate_direct_addrs(host: &str, port: u16) -> Result<(Vec<std::net::SocketAddr>
     Ok((addrs, if_index))
 }
 
+/// The direct route for a gate host: the address the relay's own pool
+/// substituted for the name, pinned to the ISP link while a VPN holds the
+/// default route (N25). Not through the system resolver: with the loopback
+/// listener up it answers a gate host with *our own* address.
 fn connect_gate_direct(host: &str, port: u16, budget: Duration) -> Result<TcpStream, String> {
     let (addrs, pin) = gate_direct_addrs(host, port)?;
     connect_addrs(addrs, budget, pin)
@@ -568,30 +520,6 @@ fn connect_addrs(
     Err(format!("не подключиться: {}", last))
 }
 
-/// The user's own VPN as a route: genuine Google, through whatever the routing
-/// table says - which, while a tunnel holds the default route, is that tunnel.
-///
-/// This is D13's "the VPN decides" turned into a row of the table instead of a
-/// switch that took the whole bypass down (D25): when the tunnel exits
-/// somewhere the gate does not apply it carries the traffic the way the user
-/// set it up to, and when it does not, the refusal benches this row and the
-/// next connection takes another.
-fn try_vpn(mut client: TcpStream, host: &str, port: u16) -> Result<(), TcpStream> {
-    let upstream = match open_vpn(host, port, DIRECT_OPEN_BUDGET) {
-        Ok(sock) => sock,
-        Err(why) => {
-            crate::dns_forwarder::log_proxy(&format!("через VPN {}: {}", host, why));
-            return Err(client);
-        }
-    };
-    if client.write_all(RESP_ESTABLISHED).is_err() {
-        return Ok(());
-    }
-    routes::note_used(routes::Kind::Vpn);
-    splice(client, upstream);
-    Ok(())
-}
-
 /// How the user's VPN is reached right now: a tunnel holding the route, or -
 /// with no tunnel - a VPN client's proxy on loopback (`vpn_proxy`).
 pub enum VpnPath {
@@ -612,7 +540,9 @@ pub fn vpn_present() -> bool {
     vpn_path().is_some()
 }
 
-/// A connection to genuine `host` through the user's VPN.
+/// A connection to genuine `host` through the user's VPN: D13's "the VPN
+/// decides" as a row of the table (D25). A refusal benches the row and the next
+/// connection takes another.
 fn open_vpn(host: &str, port: u16, budget: Duration) -> Result<TcpStream, String> {
     match vpn_path() {
         Some(VpnPath::Tunnel) => {
@@ -1342,54 +1272,361 @@ fn wait_for_a_route(host: &str) {
     }
 }
 
+/// How long a route that accepted the connection may stay silent after the
+/// client's ClientHello before the next one is tried beside it. A far VPN
+/// answers in under two seconds; the client itself gives up at ten.
+const HELLO_WAIT: Duration = Duration::from_secs(4);
+/// ...and how long all of them together are listened to once there is nothing
+/// more to try. The client normally hangs up first.
+const HELLO_LAST_WAIT: Duration = Duration::from_secs(20);
+/// A connection opened for the client and unused this long is opened anew.
+const STALE_AFTER: Duration = Duration::from_secs(10);
+/// Larger than any real ClientHello; past it the bytes are simply passed on.
+const HELLO_MAX: usize = 64 * 1024;
+
+/// The client's first flight.
+struct Hello {
+    bytes: Vec<u8>,
+    /// A whole TLS ClientHello: nothing has been answered yet, so the same
+    /// bytes can be offered to another route and the client never knows.
+    replayable: bool,
+}
+
+/// Reads the first flight whole. `None` when the client hung up first.
+fn read_hello(client: &mut impl Read) -> Option<Hello> {
+    let mut bytes = Vec::new();
+    let mut handshake = 0usize;
+    loop {
+        let at = bytes.len();
+        let mut head = [0u8; 5];
+        // One byte first: something that is not TLS may never send five.
+        client.read_exact(&mut head[..1]).ok()?;
+        if head[0] != 0x16 {
+            bytes.push(head[0]);
+            return Some(Hello { bytes, replayable: false });
+        }
+        client.read_exact(&mut head[1..]).ok()?;
+        bytes.extend_from_slice(&head);
+        let len = u16::from_be_bytes([head[3], head[4]]) as usize;
+        bytes.resize(at + 5 + len, 0);
+        client.read_exact(&mut bytes[at + 5..]).ok()?;
+        handshake += len;
+        if bytes.len() > HELLO_MAX {
+            return Some(Hello { bytes, replayable: false });
+        }
+        // A handshake message may span records: its own header has the length.
+        if at == 0 && len < 4 {
+            return Some(Hello { bytes, replayable: false });
+        }
+        let need = 4 + u32::from_be_bytes([0, bytes[6], bytes[7], bytes[8]]) as usize;
+        if handshake >= need {
+            return Some(Hello { bytes, replayable: true });
+        }
+    }
+}
+
+/// What came of listening to the routes a ClientHello was sent to.
+#[derive(Debug, PartialEq, Eq)]
+enum First {
+    /// This one started answering.
+    Answer(usize),
+    /// Nobody did inside the time given, or every one of them closed.
+    Silence,
+    /// The client hung up.
+    ClientGone,
+}
+
+/// Waits until one of `held` has bytes for the client. Nothing is consumed:
+/// the splice that follows carries the bytes. A route that closes without an
+/// answer leaves the list.
+fn first_answer(
+    client: &TcpStream,
+    held: &mut Vec<(routes::Kind, TcpStream)>,
+    budget: Duration,
+) -> First {
+    let deadline = Instant::now() + budget;
+    let mut byte = [0u8; 1];
+    client.set_nonblocking(true).ok();
+    for (_, up) in held.iter() {
+        up.set_nonblocking(true).ok();
+    }
+    let outcome = loop {
+        let mut i = 0;
+        let mut answered = None;
+        while i < held.len() {
+            match held[i].1.peek(&mut byte) {
+                Ok(n) if n > 0 => {
+                    answered = Some(i);
+                    break;
+                }
+                Err(e) if would_block(&e) => i += 1,
+                _ => {
+                    let (kind, _) = held.remove(i);
+                    crate::dns_forwarder::log_proxy(&format!(
+                        "{}: соединение закрыто без ответа",
+                        kind.label()
+                    ));
+                }
+            }
+        }
+        if let Some(i) = answered {
+            break First::Answer(i);
+        }
+        match client.peek(&mut byte) {
+            Ok(n) if n > 0 => {}
+            Err(e) if would_block(&e) => {}
+            _ => break First::ClientGone,
+        }
+        if held.is_empty() || Instant::now() >= deadline {
+            break First::Silence;
+        }
+        thread::sleep(Duration::from_millis(15));
+    };
+    client.set_nonblocking(false).ok();
+    for (_, up) in held.iter() {
+        up.set_nonblocking(false).ok();
+    }
+    outcome
+}
+
+/// Opens `kind` towards a gate host. Only the routes this process can dial
+/// itself; `None` for the private ones, which take the client whole.
+fn open_route(kind: routes::Kind, host: &str, port: u16) -> Option<Result<TcpStream, String>> {
+    match kind {
+        routes::Kind::Own => Some(open_own(host, port)),
+        routes::Kind::Direct => Some(connect_gate_direct(host, port, DIRECT_OPEN_BUDGET)),
+        routes::Kind::Vpn => Some(open_vpn(host, port, DIRECT_OPEN_BUDGET)),
+        routes::Kind::Group | routes::Kind::Exits | routes::Kind::Relay => None,
+    }
+}
+
+/// What to check when the VPN takes connections and carries nothing, or takes
+/// them out in the wrong country. A per-program rule for Antigravity does not
+/// cover its traffic: the connection to Google is made by this service.
+pub fn vpn_rule_hint() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    format!(
+        "Если в VPN-клиенте правила по программам, направьте в VPN службу {exe} или домен googleapis.com: к Google подключается она, а не сам Antigravity"
+    )
+}
+
+/// Said at most this often: the hint is for a person, not for every retry.
+fn say_vpn_hint() {
+    static SAID: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let Ok(mut at) = SAID.lock() else { return };
+    if at.is_none_or(|t| t.elapsed() > Duration::from_secs(10 * 60)) {
+        *at = Some(Instant::now());
+        crate::dns_forwarder::log_proxy(&vpn_rule_hint());
+    }
+}
+
+/// Hands the client to the route that answered.
+fn commit(client: TcpStream, up: TcpStream, kind: routes::Kind, host: &str, sent: usize) {
+    routes::note_used(kind);
+    if let Some(a) = routes::serving_activity() {
+        a.to_upstream(sent as u64);
+    }
+    note_path(kind, host);
+    splice(client, up);
+}
+
+/// One line when a host starts travelling by another route, not one per
+/// connection.
+fn note_path(kind: routes::Kind, host: &str) {
+    static LAST: std::sync::Mutex<Vec<(String, routes::Kind)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut last) = LAST.lock() else { return };
+    match last.iter_mut().find(|(h, _)| h == host) {
+        Some((_, k)) if *k == kind => return,
+        Some((_, k)) => *k = kind,
+        None => last.push((host.to_string(), kind)),
+    }
+    drop(last);
+    crate::dns_forwarder::log_proxy(&format!("{host}: соединение идёт «{}»", kind.label()));
+}
+
 /// Walks the route table for one gate connection.
+///
+/// A route is judged by the first byte it brings back, not by accepting the
+/// connection. A VPN client (Throne and every other sing-box or Xray front)
+/// answers `200`, or completes TCP on its virtual adapter, *before* it has
+/// dialled anything, so a route that carried nothing looked open, got the
+/// client, and Antigravity sat in «TLS handshake timeout» with nothing in our
+/// log (field report 2026-12-12). The ClientHello is kept and offered to the
+/// next route while the silent one is still listened to; whichever answers
+/// first gets the client.
 fn serve_gate(client: TcpStream, host: &str, port: u16) {
     wait_for_a_route(host);
-    let started = Instant::now();
-    let mut client = client;
-    let mut tried_direct = false;
-    for kind in routes::order(|k| route_usable(k, host)) {
-        if started.elapsed() >= GATE_OPEN_BUDGET {
+    let mut queue = routes::order(|k| route_usable(k, host));
+    // Where the direct route was left out of the table it is tried anyway as
+    // the last resort: the refusal it may earn is what the watch learns from.
+    let listed = queue.len();
+    if !queue.contains(&routes::Kind::Direct) {
+        queue.push(routes::Kind::Direct);
+    }
+    walk_routes(client, host, port, queue, listed, open_route);
+}
+
+fn walk_routes(
+    mut client: TcpStream,
+    host: &str,
+    port: u16,
+    mut queue: Vec<routes::Kind>,
+    listed: usize,
+    open: impl Fn(routes::Kind, &str, u16) -> Option<Result<TcpStream, String>>,
+) {
+    let log = |line: &str| crate::dns_forwarder::log_proxy(line);
+    let mut clock = Instant::now();
+    let mut hello: Option<Hello> = None;
+    let mut held: Vec<(routes::Kind, TcpStream)> = Vec::new();
+    let mut retried = false;
+    let mut at = 0;
+    loop {
+        if at == queue.len() {
+            // One fresh connection on the best route that opened: a single
+            // lost connection is commoner than a dead route.
+            let again = queue.iter().copied().find(|k| open_before(&held, *k));
+            match again {
+                Some(kind) if !retried => {
+                    retried = true;
+                    queue.push(kind);
+                }
+                _ => break,
+            }
+        }
+        if clock.elapsed() >= GATE_OPEN_BUDGET {
             break;
         }
-        let attempt = match kind {
-            routes::Kind::Own => try_own_proxy(client, host, port),
-            routes::Kind::Group => try_group(client, host, port),
-            routes::Kind::Exits => try_builtin_exit(client, host, port),
-            routes::Kind::Relay => try_relay_route(client, host, port),
-            routes::Kind::Direct => {
-                tried_direct = true;
-                try_direct(client, host, port)
-            }
-            routes::Kind::Vpn => try_vpn(client, host, port),
-        };
-        client = match attempt {
-            Ok(()) => return,
-            // Failed before any `200`: not the gate, just a route that would not
-            // open. Out of the way of the next few connections.
-            Err(returned) => {
+        let kind = queue[at];
+        let last_resort = at >= listed && !retried;
+        at += 1;
+        let opened = match open(kind, host, port) {
+            Some(o) => o,
+            None if hello.is_some() => continue,
+            None => {
+                let attempt = match kind {
+                    routes::Kind::Group => try_group(client, host, port),
+                    routes::Kind::Exits => try_builtin_exit(client, host, port),
+                    _ => try_relay_route(client, host, port),
+                };
+                match attempt {
+                    Ok(()) => return,
+                    Err(returned) => client = returned,
+                }
                 routes::stumble(kind);
-                returned
+                continue;
             }
         };
-    }
-    // Every route refused. Where the direct route was left out of the table (a
-    // passthrough answer, or benched), it is tried anyway as the last resort -
-    // a genuine Google address that answers 400 still beats a client with no
-    // status line at all, and the refusal it earns is what the watch learns
-    // from. Through the relay's pool, never the system resolver: with the
-    // loopback listener up, that one answers with our own address.
-    if !tried_direct && started.elapsed() < GATE_OPEN_BUDGET {
-        client.set_read_timeout(None).ok();
-        if let Ok(upstream) = connect_gate_direct(host, port, DIRECT_OPEN_BUDGET) {
-            if client.write_all(RESP_ESTABLISHED).is_ok() {
-                routes::note_used(routes::Kind::Direct);
-                splice(client, upstream);
+        let mut up = match opened {
+            Ok(up) => up,
+            // Failed before any `200`: not the gate, just a route that would
+            // not open. Out of the way of the next few connections.
+            Err(why) => {
+                if !last_resort {
+                    log(&format!("{} {host}: {why}", kind.label()));
+                    routes::stumble(kind);
+                }
+                continue;
             }
-            return;
+        };
+        if hello.is_none() {
+            if client.write_all(RESP_ESTABLISHED).is_err() {
+                return;
+            }
+            // No limit: a pooling client opens connections ahead of use.
+            client.set_read_timeout(None).ok();
+            let waiting = Instant::now();
+            let Some(first) = read_hello(&mut client) else {
+                return;
+            };
+            clock = Instant::now();
+            let stale = waiting.elapsed() > STALE_AFTER;
+            if !first.replayable {
+                if up.write_all(&first.bytes).is_ok() {
+                    commit(client, up, kind, host, first.bytes.len());
+                }
+                return;
+            }
+            hello = Some(first);
+            // Opened ahead of use and left idle: the VPN may have changed, or
+            // the user's proxy been switched off, since. Dialled again.
+            if stale {
+                at -= 1;
+                continue;
+            }
+        }
+        let Some(first) = hello.as_ref() else { return };
+        if let Err(e) = up.write_all(&first.bytes) {
+            log(&format!("{} {host}: соединение оборвалось: {e}", kind.label()));
+            continue;
+        }
+        held.push((kind, up));
+        match first_answer(&client, &mut held, HELLO_WAIT) {
+            First::Answer(i) => {
+                let (kind, up) = held.swap_remove(i);
+                if clock.elapsed() >= HELLO_WAIT {
+                    log(&format!(
+                        "{host}: ответ пришёл «{}» через {:.1} с",
+                        kind.label(),
+                        clock.elapsed().as_secs_f32()
+                    ));
+                }
+                // The ones that lost must not stay open for the whole tunnel.
+                held.clear();
+                return commit(client, up, kind, host, first.bytes.len());
+            }
+            First::ClientGone => return client_gave_up(host, clock),
+            First::Silence => {
+                if held.iter().any(|(k, _)| *k == kind) {
+                    log(&format!(
+                        "{} {host}: соединение принято, но за {} с ни байта в ответ — пробую ещё раз",
+                        kind.label(),
+                        HELLO_WAIT.as_secs()
+                    ));
+                }
+                if kind == routes::Kind::Vpn {
+                    say_vpn_hint();
+                }
+                routes::bench_dropping(kind);
+            }
         }
     }
-    client.write_all(RESP_BAD_GATEWAY).ok();
+    let Some(first) = hello else {
+        log(&format!("{host}: ни один маршрут не открылся — Antigravity получит ошибку"));
+        client.write_all(RESP_BAD_GATEWAY).ok();
+        return;
+    };
+    match first_answer(&client, &mut held, HELLO_LAST_WAIT) {
+        First::Answer(i) => {
+            let (kind, up) = held.swap_remove(i);
+            log(&format!(
+                "{host}: ответ пришёл «{}» через {:.1} с",
+                kind.label(),
+                clock.elapsed().as_secs_f32()
+            ));
+            held.clear();
+            commit(client, up, kind, host, first.bytes.len());
+        }
+        First::ClientGone => client_gave_up(host, clock),
+        First::Silence => log(&format!(
+            "{host}: ни один маршрут не ответил за {:.0} с — соединение закрыто",
+            clock.elapsed().as_secs_f32()
+        )),
+    }
+}
+
+/// Whether `kind` is worth one more connection: it is still being listened to,
+/// or nothing is and any of them will do.
+fn open_before(held: &[(routes::Kind, TcpStream)], kind: routes::Kind) -> bool {
+    held.is_empty() || held.iter().any(|(k, _)| *k == kind)
+}
+
+fn client_gave_up(host: &str, clock: Instant) {
+    crate::dns_forwarder::log_proxy(&format!(
+        "{host}: Antigravity не дождался ответа и закрыл соединение через {:.1} с (у него это «TLS handshake timeout»)",
+        clock.elapsed().as_secs_f32()
+    ));
 }
 
 /// Whether the proxy's listener is bound. The loopback listener hands its
@@ -1546,6 +1783,110 @@ pub fn run(if_index: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HELLO: [u8; 13] = [0x16, 3, 1, 0, 8, 1, 0, 0, 4, 9, 9, 9, 9];
+
+    /// A server that takes a connection, reads a ClientHello and then does what
+    /// `answer` says: `Some(bytes)` to reply, `None` to say nothing.
+    fn route_stub(answer: Option<&'static [u8]>) -> std::net::SocketAddr {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = l.local_addr().unwrap();
+        thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                thread::spawn(move || {
+                    let mut got = [0u8; HELLO.len()];
+                    if s.read_exact(&mut got).is_err() {
+                        return;
+                    }
+                    assert_eq!(got, HELLO);
+                    if let Some(a) = answer {
+                        s.write_all(a).ok();
+                    }
+                    let mut rest = Vec::new();
+                    s.read_to_end(&mut rest).ok();
+                });
+            }
+        });
+        addr
+    }
+
+    fn client_pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (client, l.accept().unwrap().0)
+    }
+
+    /// The field case: the VPN client accepts and never answers. The client's
+    /// own ClientHello has to reach the route that does.
+    #[test]
+    fn a_route_that_accepts_and_stays_silent_loses_the_client_to_one_that_answers() {
+        let silent = route_stub(None);
+        let good = route_stub(Some(b"server-hello"));
+        let (mut client, served) = client_pair();
+        thread::spawn(move || {
+            walk_routes(
+                served,
+                "h",
+                443,
+                vec![routes::Kind::Vpn, routes::Kind::Direct],
+                2,
+                move |k, _, _| {
+                    let to = if k == routes::Kind::Vpn { silent } else { good };
+                    Some(TcpStream::connect(to).map_err(|e| e.to_string()))
+                },
+            )
+        });
+        client.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+        let mut ok = vec![0u8; RESP_ESTABLISHED.len()];
+        client.read_exact(&mut ok).unwrap();
+        assert_eq!(ok, RESP_ESTABLISHED);
+        client.write_all(&HELLO).unwrap();
+        let mut got = [0u8; 12];
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"server-hello");
+    }
+
+    /// A slow route is not abandoned while the second connection is tried.
+    #[test]
+    fn the_first_of_the_held_routes_to_speak_wins_and_nothing_is_consumed() {
+        let silent = TcpStream::connect(route_stub(None)).unwrap();
+        let mut slow = TcpStream::connect(route_stub(Some(b"late"))).unwrap();
+        slow.write_all(&HELLO).unwrap();
+        let (_client, served) = client_pair();
+        let mut held = vec![(routes::Kind::Vpn, silent), (routes::Kind::Own, slow)];
+        let first = first_answer(&served, &mut held, Duration::from_secs(5));
+        assert_eq!(first, First::Answer(1));
+        let mut got = [0u8; 4];
+        held[1].1.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"late");
+    }
+
+    #[test]
+    fn a_client_that_hangs_up_ends_the_wait() {
+        let silent = TcpStream::connect(route_stub(None)).unwrap();
+        let (client, served) = client_pair();
+        drop(client);
+        let mut held = vec![(routes::Kind::Vpn, silent)];
+        let first = first_answer(&served, &mut held, Duration::from_secs(5));
+        assert_eq!(first, First::ClientGone);
+    }
+
+    #[test]
+    fn a_hello_is_read_whole_even_across_records_and_other_bytes_pass_through() {
+        let h = read_hello(&mut &HELLO[..]).unwrap();
+        assert!(h.replayable);
+        assert_eq!(h.bytes, HELLO);
+        // The same message cut into two records.
+        let split = [0x16, 3, 1, 0, 5, 1, 0, 0, 4, 9, 0x16, 3, 1, 0, 3, 9, 9, 9];
+        let h = read_hello(&mut &split[..]).unwrap();
+        assert!(h.replayable);
+        assert_eq!(h.bytes, split);
+        let h = read_hello(&mut &b"GET / HTTP/1.1"[..]).unwrap();
+        assert!(!h.replayable);
+        assert_eq!(h.bytes, b"G");
+        assert!(read_hello(&mut &b""[..]).is_none());
+    }
 
     /// Live: what the direct route would dial for each gate host - on Linux the
     /// provider pool's substituted address, never the system resolver's Google.

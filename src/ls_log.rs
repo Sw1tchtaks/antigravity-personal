@@ -141,11 +141,63 @@ pub struct Tally {
     pub drops: usize,
     pub dropped_ago: Option<Duration>,
     pub dropped_host: Option<String>,
+    /// Other failed calls, as the client put them: the newest few distinct ones.
+    pub errors: Vec<String>,
+}
+
+/// How many distinct errors one pass reports.
+const MAX_ERRORS: usize = 3;
+/// What a line has to say to be such an error: the connection failed, or Google
+/// answered with something other than the region refusal.
+const CLIENT_ERRORS: [&str; 14] = [
+    "handshake timeout",
+    "i/o timeout",
+    "deadline exceeded",
+    "connection refused",
+    "connection reset",
+    "actively refused",
+    "forcibly closed",
+    "bad gateway",
+    "no such host",
+    "x509:",
+    OVERLOAD_503,
+    OVERLOAD_429,
+    SERVER_500,
+    UNAUTH_401,
+];
+
+/// The error a client line reports about a call to Google, fit for our journal:
+/// without the logger's header, query strings and anything like an address of a
+/// person. `None` for every other line.
+fn client_error(line: &[u8]) -> Option<String> {
+    if !CLIENT_ERRORS.iter().any(|n| contains_ci(line, n.as_bytes())) {
+        return None;
+    }
+    // A timeout of some local extension is not about the bypass.
+    if !contains_ci(line, b"googleapis.com") && !contains_ci(line, b"(code ") {
+        return None;
+    }
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim();
+    // `E1212 20:15:01.123 4242 file.go:12] message`
+    let message = text
+        .find("] ")
+        .filter(|at| *at < HEADER_SEARCH)
+        .map_or(text, |at| &text[at + 2..]);
+    let clean: Vec<String> = message
+        .split_whitespace()
+        .filter(|w| !w.contains('@'))
+        .map(|w| match w.split_once('?') {
+            Some((head, _)) if w.contains("://") => format!("{head}…"),
+            _ => w.to_string(),
+        })
+        .collect();
+    Some(clean.join(" ").chars().take(220).collect())
 }
 
 impl Tally {
     pub fn is_empty(&self) -> bool {
-        self.refusals == 0 && self.answers == 0 && self.drops == 0
+        self.refusals == 0 && self.answers == 0 && self.drops == 0 && self.errors.is_empty()
     }
 
     fn add(&mut self, other: Tally) {
@@ -288,6 +340,15 @@ fn tally(
         let refusals = count_refusals(line);
         let answered = is_answer(line);
         let dropped = is_stream_drop(line);
+        if refusals == 0 && !answered && !dropped {
+            if let Some(e) = client_error(line) {
+                out.errors.retain(|x| *x != e);
+                out.errors.push(e);
+                if out.errors.len() > MAX_ERRORS {
+                    out.errors.remove(0);
+                }
+            }
+        }
         if refusals == 0 && !answered && !dropped {
             continue;
         }
@@ -1115,6 +1176,22 @@ mod tests {
             .open(path)
             .expect("open");
         f.write_all(text.as_bytes()).expect("write");
+    }
+
+    #[test]
+    fn a_failed_call_is_quoted_without_header_query_or_account() {
+        let line = br#"E1212 20:15:01.123456 4242 log.go:12] me@example.com Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist?key=abc": net/http: TLS handshake timeout"#;
+        let e = client_error(line).unwrap();
+        assert!(e.starts_with("Post "), "{e}");
+        assert!(e.ends_with("net/http: TLS handshake timeout"), "{e}");
+        assert!(!e.contains("abc") && !e.contains('@'), "{e}");
+        assert!(client_error(b"I1212 20:15:01.1 4242 a.go:1] fetched models").is_none());
+        assert!(client_error(b"E1212 20:15:01.1 4242 a.go:1] local tool: i/o timeout").is_none());
+        let mut host = None;
+        let mut twice = line.to_vec();
+        twice.push(b'\n');
+        twice.extend_from_slice(line);
+        assert_eq!(tally(&twice, None, &mut host).errors.len(), 1);
     }
 
     #[test]

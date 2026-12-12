@@ -27,7 +27,7 @@ const WIN_MAX_H: f32 = 4000.0;
 
 /// How many log lines are kept. The window can stay open for days; an unbounded
 /// Vec of every line a re-patch loop produced is a slow leak.
-const LOG_LIMIT: usize = 400;
+const LOG_LIMIT: usize = 1000;
 
 enum Screen {
     Main,
@@ -49,7 +49,9 @@ pub struct App {
     /// copy itself from here.
     gate_at: std::time::Instant,
     gate_rx: Receiver<gate::Signal>,
+    /// What the window did and what the service wrote, in order of arrival.
     log: Vec<(Level, String)>,
+    service_rx: Receiver<Vec<(Level, String)>>,
     /// Ctrl+A over the journal. Our own, because egui's label selection is per
     /// galley and the journal is one label per line.
     log_all_selected: bool,
@@ -125,6 +127,10 @@ impl App {
         let gate_ctx = cc.egui_ctx.clone();
         gate::spawn_watch(gate_tx, Box::new(move || gate_ctx.request_repaint()));
 
+        let (service_tx, service_rx) = channel();
+        let service_ctx = cc.egui_ctx.clone();
+        crate::service_log::spawn(service_tx, Box::new(move || service_ctx.request_repaint()));
+
         // Read once, only to pre-fill the two fields. The worker owns the file
         // from here on — two writers each saving the whole thing meant whichever
         // saved last silently reverted the other.
@@ -146,6 +152,7 @@ impl App {
             gate_at: std::time::Instant::now(),
             gate_rx,
             log: Vec::new(),
+            service_rx,
             log_all_selected: false,
             busy: None,
             main_view: main_view::ViewState::reopened_for_deactivation(),
@@ -183,7 +190,21 @@ impl App {
         }
     }
 
+    fn push_log(&mut self, level: Level, line: String) {
+        if self.log.len() >= LOG_LIMIT {
+            self.log.remove(0);
+        }
+        self.log.push((level, line));
+    }
+
     fn drain_events(&mut self) {
+        while let Ok(lines) = self.service_rx.try_recv() {
+            let own = crate::upstream::configured().map(|u| u.display());
+            for (level, line) in lines {
+                let line = report::mask_addresses(&line, own.as_deref());
+                self.push_log(level, line);
+            }
+        }
         while let Ok(signal) = self.gate_rx.try_recv() {
             match signal {
                 gate::Signal::Gate(view) => {
@@ -199,10 +220,8 @@ impl App {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 Event::Log(level, line) => {
-                    if self.log.len() >= LOG_LIMIT {
-                        self.log.remove(0);
-                    }
-                    self.log.push((level, line));
+                    let at = crate::utils::local_clock().map_or_else(String::new, |c| c.hms());
+                    self.push_log(level, format!("{at} {line}").trim().to_string());
                 }
                 Event::Status(status) => {
                     // The field is only refilled when the user is not mid-typing,

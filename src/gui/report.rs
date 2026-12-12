@@ -25,7 +25,7 @@ pub fn when_stuck() -> &'static str {
 
 /// How much of the relay's own log goes in: enough to cover the last few
 /// minutes of a busy session, short enough to paste into a chat.
-const LOG_LINES: usize = 60;
+const LOG_LINES: usize = 200;
 
 pub fn build(status: Option<&Status>, view: &View) -> String {
     let mut out = String::new();
@@ -333,7 +333,7 @@ fn relay_part(out: &mut String, r: &Report) {
 /// shape: any `…:***@…` credential token, and the address right after
 /// «свой прокси», whatever it is. The configured value is masked too, for any
 /// line that names it some other way.
-fn mask_addresses(line: &str, configured: Option<&str>) -> String {
+pub(super) fn mask_addresses(line: &str, configured: Option<&str>) -> String {
     const MASK: &str = "<ваш прокси>";
     const LABEL: &str = "свой прокси ";
     let mut out: String = line

@@ -34,7 +34,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::settings::Settings;
 use crate::utils::is_admin;
@@ -454,6 +454,13 @@ impl Ctx {
 /// racing produce the same answer twice at twice the cost.
 static MEASURING_VPN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How often an idle worker looks again at a service it last saw stopped.
+const SERVICE_RECHECK: Duration = Duration::from_secs(10);
+
+fn relay_up() -> bool {
+    background::is_enabled() && background::is_running() && relay_reporting()
+}
+
 fn run_worker(
     rx: Receiver<Cmd>,
     own: Sender<Cmd>,
@@ -480,7 +487,19 @@ fn run_worker(
     // Scan once before applying the saved startup preference.
     push_status(&mut ctx, Scan::Deep);
 
-    while let Ok(cmd) = rx.recv() {
+    loop {
+        let cmd = match rx.recv_timeout(SERVICE_RECHECK) {
+            Ok(cmd) => cmd,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // A service that was down at the last look and has come up by
+                // itself: the card must not go on offering to repair it.
+                if ctx.settings.dns && !ctx.dns_probe.1 && relay_up() {
+                    push_status(&mut ctx, Scan::System);
+                }
+                continue;
+            }
+            Err(_) => return,
+        };
         match cmd {
             Cmd::Stop => return,
             Cmd::SetTheme(mode) => {
@@ -511,6 +530,13 @@ fn run_worker(
                     let _ = std::thread::Builder::new()
                         .name("remove-previous".into())
                         .spawn(move || crate::update::remove_previous(&old));
+                }
+                // The service has just been restarted: looked at this instant it
+                // reads as stopped, and the card offered to repair a service
+                // that was up a second later.
+                let until = Instant::now() + Duration::from_secs(8);
+                while background::is_enabled() && !relay_up() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(300));
                 }
                 push_status(&mut ctx, Scan::System);
                 ctx.busy(None);
@@ -1123,7 +1149,7 @@ fn probe_dns() -> (bool, bool) {
     let rules = Settings::load().dns && endpoint::proxy_env_is_ours();
     #[cfg(not(target_os = "macos"))]
     let rules = dns::is_nrpt_applied();
-    let relay = background::is_enabled() && background::is_running() && relay_reporting();
+    let relay = relay_up();
     (rules, relay)
 }
 

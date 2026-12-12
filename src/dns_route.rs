@@ -261,7 +261,9 @@ fn check_host(host: &str, pin: u32, generation: u64) {
         .map(|e| e.latency)
         .min();
     drop(s);
-    if before != after || after.is_empty() {
+    // With third-party services off there is nobody to ask: «0/0» every ten
+    // minutes was most of the log.
+    if !results.is_empty() && (before != after || after.is_empty()) {
         let failures = results
             .iter()
             .filter_map(|(_, r)| match r {
