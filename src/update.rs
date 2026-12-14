@@ -292,7 +292,7 @@ pub fn install(release: &Release) -> Result<(), String> {
     install_bytes(release, &bytes)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(bytes))
 }

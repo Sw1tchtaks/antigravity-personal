@@ -142,7 +142,7 @@ impl App {
             worker.send(Cmd::AfterUpdate(update::previous_copy()));
         }
         let addon_worker = worker.clone();
-        crate::addons::watch(move || addon_worker.send(Cmd::UpdateRussian));
+        crate::addons::watch(move |addon| addon_worker.send(Cmd::UpdateAddon(addon)));
         let update_ctx = cc.egui_ctx.clone();
         let updater = update::Updater::start(Box::new(move || update_ctx.request_repaint()));
         Self {
