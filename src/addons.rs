@@ -35,11 +35,11 @@ pub struct Row {
     pub outdated: bool,
 }
 
-const LANGPACK_VERSION: &str = "1.10.0";
-const LANGPACK_URL: &str = "https://codeload.github.com/CHANPAJN/antigravity-langpack/tar.gz/e30023efc66ea7c1a108bd21b99a630878d09388";
+const LANGPACK_VERSION: &str = "1.11.1";
+const LANGPACK_URL: &str = "https://codeload.github.com/CHANPAJN/antigravity-langpack/tar.gz/8940711a9b410820dd29c7762e0ca93158e5cf7d";
 /// Of the unpacked files (`tree_digest`), not of the archive: GitHub makes that
 /// archive on request and does not promise the same bytes every time.
-const LANGPACK_TREE: &str = "f46b95e30fcaab6cc6514f0b8eb5199b4ecf3125d9a68181ad5a8b13b67ef7d3";
+const LANGPACK_TREE: &str = "48192c63d9d9ec9fb67a75ef5365b6fef99949cdf6437f9d10518e91bbaedc42";
 
 const LIMITS_VERSION: &str = "1.6.3";
 const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.3/usage-monitor.zip";
