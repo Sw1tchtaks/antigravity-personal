@@ -339,6 +339,8 @@ pub enum Cmd {
     /// The «Пропатчить» button of one install row.
     PatchInstall(PathBuf),
     SetAddon(Addon, bool),
+    /// A new version of the language pack is out.
+    UpdateRussian,
     /// Signs the patched app so that its own updater works (macOS).
     AllowUpdates(PathBuf),
     SetOwnProxy { text: String, enable: bool },
@@ -358,6 +360,7 @@ pub enum Cmd {
     Stop,
 }
 
+#[derive(Clone)]
 pub struct Worker {
     tx: Sender<Cmd>,
 }
@@ -664,6 +667,18 @@ fn run_worker(
                 #[cfg(not(target_os = "macos"))]
                 let _ = path;
                 push_status(&mut ctx, Scan::Deep);
+                ctx.busy(None);
+            }
+            Cmd::UpdateRussian => {
+                ctx.busy(Some("Русский интерфейс"));
+                match Addon::update_russian() {
+                    Ok(Some(version)) => {
+                        ctx.log(Level::Ok, format!("Русский интерфейс обновлён до {version}."))
+                    }
+                    Ok(None) => {}
+                    Err(e) => ctx.log(Level::Err, format!("Русский интерфейс не обновился: {e}")),
+                }
+                push_status(&mut ctx, Scan::System);
                 ctx.busy(None);
             }
             Cmd::SetAddon(addon, on) => {

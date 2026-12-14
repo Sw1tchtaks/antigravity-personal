@@ -2,11 +2,16 @@
 //! the Russian interface (CHANPAJN/antigravity-langpack) and the limits panel
 //! (yuhuan-dev/antigravity-usage-monitor).
 //!
-//! Nothing of theirs is inside this program: both are GPL-3.0 and are fetched
+//! Nothing of theirs is inside this program: both have licences of their own and are fetched
 //! from their authors when the switch goes on. The version is pinned and what
 //! arrived is compared with the digest recorded here, so a changed or taken
-//! over repository cannot put other code on the machine. A newer version comes
-//! with a release of this program.
+//! over repository cannot put other code on the machine.
+//!
+//! The Russian interface also follows its author's releases, unpinned, by the
+//! user's decision (2026-12-14): it comes out every few days, right after
+//! Antigravity, and each version waited for a release of this program. Those
+//! versions nobody here has read. The limits panel stays pinned and updates
+//! itself.
 //!
 //! Off undoes what on did and keeps the files: the next on needs no network.
 //!
@@ -19,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +46,14 @@ const LANGPACK_URL: &str = "https://codeload.github.com/CHANPAJN/antigravity-lan
 /// Of the unpacked files (`tree_digest`), not of the archive: GitHub makes that
 /// archive on request and does not promise the same bytes every time.
 const LANGPACK_TREE: &str = "48192c63d9d9ec9fb67a75ef5365b6fef99949cdf6437f9d10518e91bbaedc42";
+
+/// By number: an account that takes over the author's name does not get it.
+const LANGPACK_REPO: &str = "https://api.github.com/repositories/1468774603";
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// The language pack's latest release, once it has been asked for.
+static LATEST: Mutex<Option<String>> = Mutex::new(None);
 
 const LIMITS_VERSION: &str = "1.6.3";
 const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.3/usage-monitor.zip";
@@ -94,17 +108,30 @@ impl Addon {
         }
     }
 
-    fn source(self) -> (&'static str, &'static str, &'static str) {
+    /// The pinned version, its address and digest.
+    fn pinned(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Addon::Russian => (LANGPACK_VERSION, LANGPACK_URL, LANGPACK_TREE),
             Addon::Limits => (LIMITS_VERSION, LIMITS_URL, LIMITS_TREE),
         }
     }
 
+    /// What to install: the pinned version, or a newer release of the language
+    /// pack, which has no digest to be compared with.
+    fn source(self) -> (String, String, Option<&'static str>) {
+        let (version, url, tree) = self.pinned();
+        if self == Addon::Russian {
+            let latest = LATEST.lock().ok().and_then(|l| l.clone());
+            if let Some(latest) = latest.filter(|l| crate::update::newer(version, l)) {
+                let url = format!("{LANGPACK_REPO}/tarball/v{latest}");
+                return (latest, url, None);
+            }
+        }
+        (version.into(), url.into(), Some(tree))
+    }
+
     fn installed_version(self) -> Option<String> {
-        let text = std::fs::read_to_string(self.dir().join(self.manifest())).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-        Some(json.get("version")?.as_str()?.to_string())
+        version_in(&self.dir().join(self.manifest()))
     }
 
     fn is_on(self) -> bool {
@@ -126,7 +153,7 @@ impl Addon {
             // older do not see the window of 2.40 (2026-12-12).
             outdated: self
                 .installed_version()
-                .is_some_and(|v| crate::update::newer(&v, self.source().0)),
+                .is_some_and(|v| crate::update::newer(&v, &self.source().0)),
         }
     }
 
@@ -165,6 +192,20 @@ impl Addon {
         }
     }
 
+    /// Brings a switched-on language pack to the latest version and says which.
+    /// Antigravity stays open: the pack's service starts anew and translates
+    /// the window through the same debugging port.
+    pub fn update_russian() -> Result<Option<String>, String> {
+        let russian = Addon::Russian;
+        if !russian.is_on() || !russian.row().outdated {
+            return Ok(None);
+        }
+        russian.fetch()?;
+        let said = run_as_user(&russian.dir(), &russian_on(&russian.dir()))?;
+        russian.expect(true, &said)?;
+        Ok(russian.installed_version())
+    }
+
     /// Antigravity is closed first: it keeps `config.json` in memory and would
     /// write its own copy over ours.
     fn switch_plugin(self, on: bool) -> Result<(), String> {
@@ -189,13 +230,13 @@ impl Addon {
     /// Downloads the pinned version, checks it and lays it over what is there,
     /// leaving the user's own settings beside it alone.
     fn fetch(self) -> Result<(), String> {
-        let (_, url, want) = self.source();
+        let (version, url, want) = self.source();
         let work = std::env::temp_dir().join(format!("agp-addon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work);
         let result = (|| {
             let unpacked = work.join("files");
             std::fs::create_dir_all(&unpacked).map_err(|e| format!("временная папка: {e}"))?;
-            let bytes = crate::update::get(url, "application/octet-stream", ARCHIVE_LIMIT)?;
+            let bytes = crate::update::get(&url, "*/*", ARCHIVE_LIMIT)?;
             let archive = work.join("archive");
             std::fs::write(&archive, bytes).map_err(|e| format!("запись архива: {e}"))?;
             unpack(&archive, &unpacked)?;
@@ -206,7 +247,11 @@ impl Addon {
                 .map(|e| e.path())
                 .ok_or("архив пуст")?;
             let got = tree_digest(&root).map_err(|e| format!("проверка файлов: {e}"))?;
-            if got != want {
+            let same = match want {
+                Some(want) => got == want,
+                None => version_in(&root.join(self.manifest())).as_deref() == Some(version.as_str()),
+            };
+            if !same {
                 return Err("файлы не совпали с проверенной версией, установка отменена".into());
             }
             copy_tree(&root, &self.dir()).map_err(|e| format!("копирование: {e}"))
@@ -214,6 +259,44 @@ impl Addon {
         let _ = std::fs::remove_dir_all(&work);
         result
     }
+}
+
+fn version_in(manifest: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(json.get("version")?.as_str()?.to_string())
+}
+
+/// Asks for the language pack's latest release every hour and calls `found`
+/// once for each new one.
+pub fn watch(found: impl Fn() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("addon-check".into()).spawn(move || loop {
+        let latest = latest_langpack();
+        let wait = if latest.is_some() { CHECK_EVERY } else { RETRY_AFTER };
+        if let Some(latest) = latest {
+            let is_new = LATEST
+                .lock()
+                .is_ok_and(|mut known| known.replace(latest.clone()) != Some(latest));
+            if is_new {
+                found();
+            }
+        }
+        std::thread::sleep(wait);
+    });
+}
+
+fn latest_langpack() -> Option<String> {
+    let url = format!("{LANGPACK_REPO}/releases/latest");
+    let body = crate::update::get(&url, "application/vnd.github+json", 2 * 1024 * 1024).ok()?;
+    release_version(&String::from_utf8_lossy(&body))
+}
+
+/// The version of a release; digits and dots only, as it goes into an address.
+fn release_version(json: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = json.get("tag_name")?.as_str()?.strip_prefix('v')?;
+    let plain = !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    plain.then(|| version.to_string())
 }
 
 /// What the report says of the add-ons: enough to tell an old copy, a missing
@@ -702,6 +785,30 @@ mod tests {
         assert!(first != changed && changed != renamed);
     }
 
+    #[test]
+    fn a_release_name_is_taken_only_as_a_plain_version() {
+        let of = |tag: &str| release_version(&format!(r#"{{"tag_name":"{tag}"}}"#));
+        assert_eq!(of("v1.12.0").as_deref(), Some("1.12.0"));
+        for bad in ["1.12.0", "v", "v1/../x", "v1.2-beta"] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+        assert_eq!(release_version("not json"), None);
+    }
+
+    /// Live: updates this machine's language pack as the window does, past the
+    /// pin. `AG_AS_IF=1.11.1` names the release to take for the latest.
+    #[test]
+    #[ignore]
+    fn update_the_language_pack_here() {
+        let latest = std::env::var("AG_AS_IF").ok().or_else(latest_langpack).expect("a release");
+        *LATEST.lock().unwrap() = Some(latest.clone());
+        println!("latest {latest}, source {:?}", Addon::Russian.source());
+        println!("updated {:?}", Addon::update_russian());
+        assert_eq!(Addon::Russian.installed_version(), Some(latest));
+        std::thread::sleep(Duration::from_secs(10));
+        println!("{}", diagnosis());
+    }
+
     /// Live: flips a switch on this machine. `AG_SWITCH=limits:on`.
     #[test]
     #[ignore]
@@ -720,7 +827,7 @@ mod tests {
     #[ignore]
     fn the_pinned_archives_match() {
         for addon in Addon::ALL {
-            let (version, url, want) = addon.source();
+            let (version, url, want) = addon.pinned();
             let work = std::env::temp_dir().join(format!("agp-pin-{version}"));
             let _ = std::fs::remove_dir_all(&work);
             std::fs::create_dir_all(work.join("f")).unwrap();

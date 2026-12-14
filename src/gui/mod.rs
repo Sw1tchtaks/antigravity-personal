@@ -141,6 +141,8 @@ impl App {
         if std::env::args().any(|a| a == update::AFTER_UPDATE_FLAG) {
             worker.send(Cmd::AfterUpdate(update::previous_copy()));
         }
+        let addon_worker = worker.clone();
+        crate::addons::watch(move || addon_worker.send(Cmd::UpdateRussian));
         let update_ctx = cc.egui_ctx.clone();
         let updater = update::Updater::start(Box::new(move || update_ctx.request_repaint()));
         Self {
